@@ -36,11 +36,13 @@
     "ioredis": "^5.8.2",
     "jsonwebtoken": "^9.0.3",
     "lodash": "^4.17.21",
+    "openai": "^7.65.0",
     "passport": "^0.7.0",
     "passport-google-oauth20": "^2.0.0",
     "pg": "^8.16.3",
     "socks-proxy-agent": "^8.0.5",
-    "winston": "^3.17.0"
+    "winston": "^3.17.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@eslint/js": "^9.23.0",

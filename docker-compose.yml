@@ -29,6 +29,8 @@ services:
 
   app:
     build: .
+    env_file:
+      - .env
     container_name: tgbots-app
     restart: always
     dns:

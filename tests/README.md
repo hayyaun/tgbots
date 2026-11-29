@@ -74,3 +74,10 @@ These tests replace Telegram transport, database/Redis access and OpenAI respons
 Release `95bdb62` was built on the external server and its exact Alpine image passed all 902 tests before app recreation. Live getMe/getWebhookInfo/getMyCommands checks then confirmed all four bot identities, command registration and polling subscriptions with grammY 1.48.0. Converslation's inline subscription is now present. Health is 200, startup is four of four, PostgreSQL/Redis were not restarted and no migrations were applied.
 
 Known external-service limitation: real Converslation translation is unavailable. The existing model returned model_not_found and the proposed replacement check encountered exhausted provider quota. The owner explicitly deferred model/billing work; no translation model, credential or environment file was changed. The passing mocked translation test establishes handler/request/result compatibility, not real provider availability. See DOCKER-RESOURCES.md for the deployed image and the scoped live checks.
+
+
+## TaskouBot (تسکو)
+
+The additional `taskbot-*.test.ts` files cover the fifth bot separately from the existing 902 Inmankist/framework tests. They exercise addressed-message parsing (UTF-16 entities/captions), the real OpenAI SDK structured-output contract and Persian/Shirazi instructions, group isolation, topic creation/admin linking, duplicate updates, durable leases, AI/delivery retries, explicit completion/reopen, stale acknowledgement races, list-size limits, migration persistence contracts and runner/worker shutdown. `support/taskbot-store.ts` replaces persistence only; flow tests retain real controllers, service, queue and Telegram adapter. Public Prisma transaction/CAS contracts are checked without a database.
+
+Existing quiz tests and assertions are unchanged. Simulated tests do not establish production database execution or real Telegram group interaction. The separate live AI connectivity check and pending rollout prerequisites are recorded in `TASKBOT.md`.

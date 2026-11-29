@@ -132,3 +132,87 @@ model Ban {
   @@index([banned_until])
   @@map("bans")
 }
+
+enum TaskRequestState {
+  pending
+  processing
+  completed
+  failed
+  ignored
+
+  @@map("task_request_state")
+}
+
+enum TaskPriority {
+  low
+  normal
+  high
+  urgent
+
+  @@map("task_priority")
+}
+
+model TaskWorkspace {
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  telegram_chat_id  BigInt    @unique @db.BigInt
+  title             String    @db.VarChar(255)
+  is_forum          Boolean   @default(false)
+  tasks_thread_id   Int?
+  topic_lease_until DateTime? @db.Timestamptz(3)
+  created_at        DateTime  @default(now()) @db.Timestamptz(3)
+  updated_at        DateTime  @default(now()) @updatedAt @db.Timestamptz(3)
+
+  requests TaskRequest[]
+  tasks    Task[]
+
+  @@map("task_workspaces")
+}
+
+model TaskRequest {
+  id                         String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspace_id               String           @db.Uuid
+  source_chat_id             BigInt           @db.BigInt
+  source_message_id          Int
+  source_thread_id           Int?
+  requested_by_telegram_id   BigInt           @db.BigInt
+  request_text               String           @db.Text
+  state                      TaskRequestState @default(pending)
+  lease_until                DateTime?        @db.Timestamptz(3)
+  attempts                   Int              @default(0)
+  error_code                 String?          @db.VarChar(64)
+  acknowledgement_message_id Int?
+  created_at                 DateTime         @default(now()) @db.Timestamptz(3)
+  updated_at                 DateTime         @default(now()) @updatedAt @db.Timestamptz(3)
+
+  workspace TaskWorkspace @relation(fields: [workspace_id], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  task      Task?
+
+  @@unique([source_chat_id, source_message_id])
+  @@index([state, lease_until])
+  @@index([workspace_id, created_at])
+  @@map("task_requests")
+}
+
+model Task {
+  id                       String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspace_id             String       @db.Uuid
+  request_id               String       @unique @db.Uuid
+  title                    String       @db.VarChar(160)
+  description              String       @db.Text
+  priority                 TaskPriority @default(normal)
+  completed                Boolean      @default(false)
+  completed_by_telegram_id BigInt?      @db.BigInt
+  completed_at             DateTime?    @db.Timestamptz(3)
+  card_chat_id             BigInt?      @db.BigInt
+  card_message_id          Int?
+  card_thread_id           Int?
+  created_at               DateTime     @default(now()) @db.Timestamptz(3)
+  updated_at               DateTime     @default(now()) @updatedAt @db.Timestamptz(3)
+
+  workspace TaskWorkspace @relation(fields: [workspace_id], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  request   TaskRequest   @relation(fields: [request_id], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  // SQL migration enforces completion metadata and card-address pair checks.
+  @@index([workspace_id, completed, created_at])
+  @@map("tasks")
+}

@@ -1,0 +1,188 @@
+import { Prisma, type PrismaClient } from "@prisma/client";
+import type { CardAddress, RequestInput, TaskStore, WorkspaceInput } from "./store";
+import type { RequestState, TaskDraft, TaskRequest } from "./types";
+
+const dueWhere = (now: Date): Prisma.TaskRequestWhereInput => ({
+  OR: [{ state: "pending" }, { state: "processing", OR: [{ lease_until: null }, { lease_until: { lte: now } }] }],
+});
+const uniqueConflict = (error: unknown) =>
+  error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002";
+
+export class PrismaTaskStore implements TaskStore {
+  constructor(private readonly db: PrismaClient) {}
+  async ready() {
+    await this.db.taskWorkspace.findFirst({ select: { id: true } });
+  }
+
+  async workspace(input: WorkspaceInput) {
+    return this.db.taskWorkspace.upsert({
+      where: { telegram_chat_id: input.telegram_chat_id },
+      create: input,
+      update: { title: input.title, is_forum: input.is_forum },
+    });
+  }
+  async workspaceById(id: string) {
+    return this.db.taskWorkspace.findUnique({ where: { id } });
+  }
+
+  async migrateWorkspace(oldChatId: bigint, input: WorkspaceInput) {
+    // Telegram can deliver updates for the new group concurrently with migration.
+    // Preserve the old workspace identity and merge any newly registered workspace.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.db.$transaction(
+          async (tx) => {
+            const old = await tx.taskWorkspace.findUnique({ where: { telegram_chat_id: oldChatId } });
+            if (!old)
+              return tx.taskWorkspace.upsert({
+                where: { telegram_chat_id: input.telegram_chat_id },
+                create: input,
+                update: input,
+              });
+            const newer = await tx.taskWorkspace.findUnique({ where: { telegram_chat_id: input.telegram_chat_id } });
+            if (newer && newer.id !== old.id) {
+              await tx.taskRequest.updateMany({ where: { workspace_id: newer.id }, data: { workspace_id: old.id } });
+              await tx.task.updateMany({ where: { workspace_id: newer.id }, data: { workspace_id: old.id } });
+              await tx.taskWorkspace.delete({ where: { id: newer.id } });
+            }
+            return tx.taskWorkspace.update({
+              where: { id: old.id },
+              data: { ...input, tasks_thread_id: newer?.tasks_thread_id ?? old.tasks_thread_id },
+            });
+          },
+          { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+        );
+      } catch (error) {
+        if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2034" || attempt >= 2)
+          throw error;
+      }
+    }
+  }
+  async linkTopic(id: string, threadId: number) {
+    return this.db.taskWorkspace.update({
+      where: { id },
+      data: { tasks_thread_id: threadId, topic_lease_until: null },
+    });
+  }
+  async claimTopic(id: string, now: Date, until: Date) {
+    const result = await this.db.taskWorkspace.updateMany({
+      where: { id, tasks_thread_id: null, OR: [{ topic_lease_until: null }, { topic_lease_until: { lte: now } }] },
+      data: { topic_lease_until: until },
+    });
+    return result.count === 1;
+  }
+  async finishTopic(id: string, lease: Date, threadId: number | null) {
+    await this.db.taskWorkspace.updateMany({
+      where: { id, topic_lease_until: lease },
+      data: { ...(threadId === null ? {} : { tasks_thread_id: threadId }), topic_lease_until: null },
+    });
+  }
+
+  async reserve(input: RequestInput) {
+    try {
+      return { request: await this.db.taskRequest.create({ data: input }), created: true };
+    } catch (error) {
+      if (!uniqueConflict(error)) throw error;
+      const request = await this.db.taskRequest.findUniqueOrThrow({
+        where: {
+          source_chat_id_source_message_id: {
+            source_chat_id: input.source_chat_id,
+            source_message_id: input.source_message_id,
+          },
+        },
+      });
+      return { request, created: false };
+    }
+  }
+  async request(id: string) {
+    return this.db.taskRequest.findUnique({ where: { id } });
+  }
+  async acknowledge(id: string, messageId: number) {
+    await this.db.taskRequest.update({ where: { id }, data: { acknowledgement_message_id: messageId } });
+  }
+  async due(now: Date, limit: number) {
+    return this.db.taskRequest.findMany({ where: dueWhere(now), orderBy: { created_at: "asc" }, take: limit });
+  }
+  async claim(id: string, now: Date, until: Date) {
+    const result = await this.db.taskRequest.updateMany({
+      where: { id, ...dueWhere(now) },
+      data: { state: "processing", lease_until: until, attempts: { increment: 1 }, error_code: null },
+    });
+    return result.count ? this.request(id) : null;
+  }
+  async finish(id: string, lease: Date, state: RequestState, errorCode?: string) {
+    const result = await this.db.taskRequest.updateMany({
+      where: { id, state: "processing", lease_until: lease },
+      data: { state, lease_until: null, error_code: errorCode ?? null },
+    });
+    return result.count === 1;
+  }
+  async retry(id: string, workspaceId: string, now: Date) {
+    const result = await this.db.taskRequest.updateMany({
+      where: {
+        id,
+        workspace_id: workspaceId,
+        OR: [
+          { state: "failed" },
+          { state: "pending" },
+          { state: "processing", OR: [{ lease_until: null }, { lease_until: { lte: now } }] },
+        ],
+      },
+      data: { state: "pending", lease_until: null, error_code: null },
+    });
+    return result.count === 1;
+  }
+  async task(id: string) {
+    return this.db.task.findUnique({ where: { id } });
+  }
+  async taskByRequest(requestId: string) {
+    return this.db.task.findUnique({ where: { request_id: requestId } });
+  }
+
+  async saveDraft(request: TaskRequest, lease: Date, draft: TaskDraft) {
+    return this.db.$transaction(async (tx) => {
+      const owned = await tx.taskRequest.updateMany({
+        where: { id: request.id, state: "processing", lease_until: lease },
+        data: { error_code: null },
+      });
+      if (!owned.count) return null;
+      const current = await tx.taskRequest.findUniqueOrThrow({
+        where: { id: request.id },
+        select: { workspace_id: true },
+      });
+      return tx.task.upsert({
+        where: { request_id: request.id },
+        create: { ...draft, workspace_id: current.workspace_id, request_id: request.id },
+        update: {},
+      });
+    });
+  }
+  async card(id: string, address: CardAddress) {
+    return this.db.task.update({ where: { id }, data: address });
+  }
+  async complete(id: string, desired: boolean, actorId: bigint, now: Date) {
+    const result = await this.db.task.updateMany({
+      where: { id, completed: !desired },
+      data: {
+        completed: desired,
+        completed_by_telegram_id: desired ? actorId : null,
+        completed_at: desired ? now : null,
+      },
+    });
+    return { task: await this.db.task.findUniqueOrThrow({ where: { id } }), changed: result.count === 1 };
+  }
+  async tasks(workspaceId: string, completed: boolean) {
+    return this.db.task.findMany({
+      where: { workspace_id: workspaceId, completed },
+      orderBy: { created_at: "desc" },
+      take: 20,
+    });
+  }
+  async failedRequests(workspaceId: string) {
+    return this.db.taskRequest.findMany({
+      where: { workspace_id: workspaceId, state: "failed" },
+      orderBy: { created_at: "desc" },
+      take: 10,
+    });
+  }
+}

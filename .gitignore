@@ -40,3 +40,6 @@ Thumbs.db
 
 # Test coverage reports
 /coverage/
+
+# Credentials-free TaskouBot configuration template
+!/.env.example

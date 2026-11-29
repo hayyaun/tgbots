@@ -5,6 +5,7 @@ import converslation from "./converslation";
 import inmankist from "./inmankist";
 import ivwhat from "./ivwhat";
 import matchfound from "./matchfound";
+import taskbot from "./taskbot";
 import log from "./log";
 import { connectRedis } from "./redis";
 import { connectDB } from "./db";
@@ -17,6 +18,7 @@ const BOTS = [
   { name: "ivwhat", module: ivwhat, envKey: "IVWHAT_BOT_KEY" },
   { name: "converslation", module: converslation, envKey: "CONVERSLATION_BOT_KEY" },
   { name: "matchfound", module: matchfound, envKey: "MATCHFOUND_BOT_KEY" },
+  { name: "taskbot", module: taskbot, envKey: "TASKBOT_BOT_KEY" },
 ] as const;
 
 interface RunningBot {
@@ -57,7 +59,7 @@ const startBot = async (config: typeof BOTS[number]): Promise<RunningBot | null>
         username: bot.botInfo?.username || config.name,
         restartCount: 0,
       };
-      setupErrorHandling(runningBot);
+      if (!("stopBot" in config.module)) setupErrorHandling(runningBot);
       runningBots.set(config.name, runningBot);
       if (attempt > 1) log.info(`Bot ${config.name} started on attempt ${attempt}`);
       return runningBot;
@@ -93,7 +95,8 @@ const restartBot = async (botName: string): Promise<boolean> => {
   log.info(`Restarting bot ${botName}...`);
   if (runningBot) {
     try {
-      await runningBot.bot.stop();
+      if ("stopBot" in config.module) await config.module.stopBot(runningBot.bot);
+      else await runningBot.bot.stop();
     } catch (error) {
       log.error(`Error stopping bot ${botName}`, error);
     }

@@ -1,0 +1,11 @@
+.git
+node_modules
+dist
+coverage
+graphify-out
+out
+.env
+.env.*
+*.env
+*.env.*
+*.log
