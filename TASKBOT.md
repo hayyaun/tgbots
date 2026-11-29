@@ -50,3 +50,10 @@ For this rollout, the owner explicitly authorized the agent to apply the migrati
 ## Image configuration
 
 Compose supplies the shared `.env` as runtime environment variables through `env_file`. `.dockerignore` excludes actual environment files, Git metadata, local dependencies and generated outputs from the build context. The image does not contain `.env`; keep the required private environment file beside `docker-compose.yml` on the server. Container environment values remain visible to authorized Docker operators.
+
+
+## Completed production rollout
+
+Release79c8d16 was built and deployed on 2026-11-30 (Asia/Tehran). All969 tests passed in the exact Alpine image, with no failures/skips. The new migration applied successfully; all9 migrations are current. Startup5/5, independent Telegram identities/commands/polling, HTTPhealth200, RedisPONG and a server-side GPT-6 Luna Persian task-generation check passed. PostgreSQL and Redis were not restarted. Runtime configuration matches all21 expected settings; the image contains no real environment file. Complete image/container/backup/resource evidence is in DOCKER-RESOURCES.md.
+
+For use, add @TaskouBot to a Telegram group. Grant administrator/Manage Topics permission for automatic creation of کارها, or let a group administrator select an existing topic with /settaskstopic. This owner setup is separate from the completed deployment. No live user/group message was sent for diagnostics; the full real group interaction remains unverified. Converslation's previously deferred translation model/billing issue remains unchanged.
