@@ -70,11 +70,25 @@ describe("Compact rich cards and deadline replies", () => {
       inline_keyboard: [[{ text: strings.reopen, callback_data: "task:open:" + task.id, style: "primary" }]],
     });
   });
-  it("uses the approved first-line icon only on task cards and emoji responsibility controls", async () => {
+  it("uses the approved image-free field table with left-side emoji controls", async () => {
     const h = await harness();
     await h.message();
     const task = taskOf(h);
-    expect(htmlOf(h.cards()[0]).split("\n")[0]).toBe("<p>📋</p>");
+    const card = htmlOf(h.cards()[0]);
+    expect(card).toMatch(/^<p><b>⏳ #1 /);
+    expect(card).not.toContain("📋");
+    expect(card).not.toContain("<img");
+    expect(h.cards()[0].payload.rich_message).not.toHaveProperty("media");
+    expect(card).toContain("<table bordered compact>");
+    const rows = [...card.matchAll(/<tr>(.*?)<\/tr>/g)].map((match) => match[1]);
+    expect(rows).toHaveLength(4);
+    for (const [index, label] of [strings.status, strings.priority, strings.assignee, strings.due].entries()) {
+      expect(rows[index].startsWith('<td align="right"><b>' + label + '</b></td><td align="right">')).toBe(true);
+      expect(rows[index].match(/<td /g)).toHaveLength(3);
+      expect(rows[index]).toMatch(/<td align="left"><tg-button .*<\/tg-button><\/td>$/);
+    }
+    for (const [index, action] of ["edit_status", "edit_priority", "claim", "due"].entries())
+      expect(rows[index]).toContain('data="task:' + action + ":" + task.id + '"');
     expect(htmlOf(h.cards()[0])).toContain('data="task:due:' + task.id + '">✏️</tg-button>');
     expect(htmlOf(h.cards()[0])).toContain('data="task:claim:' + task.id + '">➕</tg-button>');
     await h.tap(task, "claim");
@@ -212,7 +226,7 @@ describe("Compact rich cards and deadline replies", () => {
     h.bot.api.config.use(async (previous, method, payload, signal) => {
       if (
         method === "editMessageText" &&
-        (payload as { rich_message?: { html?: string } }).rich_message?.html?.startsWith("<p>📋</p>\n<p><b>")
+        (payload as { rich_message?: { html?: string } }).rich_message?.html?.startsWith("<p><b>")
       ) {
         entered();
         await gate;

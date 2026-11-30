@@ -74,7 +74,6 @@ export const strings = {
   claimTask: "🙋 من انجامش میدم",
   releaseTask: "👤 مسئول رو بردار",
   setDue: "📅 مهلتش چیه؟",
-  taskCardIcon: "📋",
   addField: "➕",
   editField: "✏️",
   removeColumn: "حذف",
@@ -138,7 +137,7 @@ export const strings = {
     done: "انجام شده",
     cancelled: "لغو شده",
   } satisfies Record<TaskStatus, string>,
-  statusIcons: { todo: "☐", in_progress: "▶️", blocked: "⛔", done: "✅", cancelled: "🚫" } satisfies Record<
+  statusIcons: { todo: "⏳", in_progress: "▶️", blocked: "⛔", done: "✅", cancelled: "🚫" } satisfies Record<
     TaskStatus,
     string
   >,

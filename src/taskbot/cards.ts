@@ -1,3 +1,4 @@
+/// <reference lib="es2022.intl" />
 import { InlineKeyboard } from "grammy";
 import { DEFAULT_TASK_TIMEZONE, formatDeadline } from "./dates";
 import { strings } from "./strings";
@@ -37,47 +38,81 @@ export function richButton(
 export function richNotice(text: string): string {
   return "<p>" + escapeTaskText(text).replace(/\n/g, "<br>") + "</p>";
 }
+const cardTextSegmenter = new Intl.Segmenter("fa", { granularity: "grapheme" });
+const CARD_LINE_LENGTH = 68;
+function cardText(text: string): string {
+  const lines = text
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .flatMap((paragraph) => {
+      const wrapped: string[] = [];
+      let line: string[] = [];
+      for (const word of paragraph.match(/\S+/gu) ?? []) {
+        const characters = Array.from(cardTextSegmenter.segment(word), (part) => part.segment);
+        if (line.length && line.length + 1 + characters.length <= CARD_LINE_LENGTH) {
+          line.push(" ", ...characters);
+          continue;
+        }
+        if (line.length) wrapped.push(line.join(""));
+        line = [];
+        for (let offset = 0; offset < characters.length; offset += CARD_LINE_LENGTH) {
+          const chunk = characters.slice(offset, offset + CARD_LINE_LENGTH);
+          if (offset + CARD_LINE_LENGTH < characters.length) wrapped.push(chunk.join(""));
+          else line = chunk;
+        }
+      }
+      wrapped.push(line.join(""));
+      return wrapped;
+    });
+  return lines.map(escapeTaskText).join("<br>");
+}
 export function renderTaskCard(task: Task, timezone = DEFAULT_TASK_TIMEZONE): string {
-  return [
-    "<p>" + strings.taskCardIcon + "</p>",
-    "<p><b>" +
-      strings.statusIcons[task.status] +
-      " #" +
-      task.number +
-      " " +
-      escapeTaskText(task.title) +
-      "</b></p><p>" +
-      escapeTaskText(task.description).replace(/\n/g, "<br>") +
-      "</p>",
-    "<p><b>" +
-      strings.status +
-      ":</b> " +
-      strings.statusNames[task.status] +
-      " " +
-      richButton(strings.editField, "edit_status", task.id) +
-      "<br><b>" +
-      strings.priority +
-      ":</b> " +
-      strings.priorityNames[task.priority] +
-      " " +
-      richButton(strings.editField, "edit_priority", task.id) +
-      "<br><b>" +
-      strings.assignee +
-      ":</b> " +
-      assigneeText(task) +
-      " " +
+  const fields = [
+    [
+      strings.status,
+      escapeTaskText(strings.statusNames[task.status]),
+      richButton(strings.editField, "edit_status", task.id),
+    ],
+    [
+      strings.priority,
+      escapeTaskText(strings.priorityNames[task.priority]),
+      richButton(strings.editField, "edit_priority", task.id),
+    ],
+    [
+      strings.assignee,
+      assigneeText(task),
       richButton(
         task.assignee_telegram_id === null ? strings.addField : strings.removeField,
         task.assignee_telegram_id === null ? "claim" : "release",
         task.id,
-      ) +
-      "<br><b>" +
-      strings.due +
-      ":</b> " +
-      escapeTaskText(formatDeadline(task, timezone) ?? strings.noDeadline) +
-      " " +
-      richButton(strings.editField, "due", task.id) +
+      ),
+    ],
+    [
+      strings.due,
+      escapeTaskText(formatDeadline(task, timezone) ?? strings.noDeadline),
+      richButton(strings.editField, "due", task.id),
+    ],
+  ];
+  return [
+    "<p><b>" +
+      cardText(strings.statusIcons[task.status] + " #" + task.number + " " + task.title) +
+      "</b></p><p>" +
+      cardText(task.description) +
       "</p>",
+    "<table bordered compact>" +
+      fields
+        .map(
+          ([label, value, button]) =>
+            '<tr><td align="right"><b>' +
+            escapeTaskText(label) +
+            '</b></td><td align="right">' +
+            value +
+            '</td><td align="left">' +
+            button +
+            "</td></tr>",
+        )
+        .join("") +
+      "</table>",
   ].join("\n");
 }
 export function taskKeyboard(task: Task, menu?: TaskCardMenu): InlineKeyboard {
