@@ -156,8 +156,8 @@ describe("TaskouBot lifecycle transitions", () => {
       for (const row of keyboard)
         for (const button of row)
           if ("callback_data" in button) expect(Buffer.byteLength(button.callback_data)).toBeLessThanOrEqual(64);
-      expect(content).toContain('data="task:claim:' + task.id + '">+</tg-button>');
-      expect(content).toContain('data="task:due:' + task.id + '">+</tg-button>');
+      expect(content).toContain('data="task:claim:' + task.id + '">➕</tg-button>');
+      expect(content).toContain('data="task:due:' + task.id + '">✏️</tg-button>');
       for (const removed of ["in_progress", "blocked", "cancelled"])
         expect(content).not.toContain('data="task:' + removed + ":");
       for (const match of content.matchAll(/data="([^"]+)"/g))

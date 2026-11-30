@@ -193,7 +193,9 @@ describe("تسکو full Telegram task flow", () => {
     const latest = h.store.records.get(task.id)!;
     expect(latest.status).toBe("done");
     expect(latest.card_message_id).not.toBeNull();
-    expect(h.calls.filter((c) => c.method === "sendRichMessage" && htmlOf(c).startsWith("<p><b>✅ "))).toHaveLength(1);
+    expect(
+      h.calls.filter((c) => c.method === "sendRichMessage" && htmlOf(c).startsWith("<p>📋</p>\n<p><b>✅ ")),
+    ).toHaveLength(1);
     expect(h.analyze).toHaveBeenCalledTimes(1);
   });
   it("lists only the current group's requested task state and restores a card with Show", async () => {

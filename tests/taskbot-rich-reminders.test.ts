@@ -59,8 +59,8 @@ describe("Compact rich cards and deadline replies", () => {
     expect(html).not.toContain("task:delete:");
     expect(html).toContain('data="task:edit_status:' + task.id + '"');
     expect(html).toContain('data="task:edit_priority:' + task.id + '"');
-    expect(html).toContain('data="task:claim:' + task.id + '">+</tg-button>');
-    expect(html).toContain('data="task:due:' + task.id + '">+</tg-button>');
+    expect(html).toContain('data="task:claim:' + task.id + '">➕</tg-button>');
+    expect(html).toContain('data="task:due:' + task.id + '">✏️</tg-button>');
     for (const action of ["cancelled", "blocked", "in_progress"])
       expect(html).not.toContain('data="task:' + action + ":");
     expect(html).toContain("&lt;کاربر&gt;");
@@ -69,6 +69,23 @@ describe("Compact rich cards and deadline replies", () => {
     expect(h.edits().at(-1)!.payload.reply_markup).toMatchObject({
       inline_keyboard: [[{ text: strings.reopen, callback_data: "task:open:" + task.id, style: "primary" }]],
     });
+  });
+  it("uses the approved first-line icon only on task cards and emoji responsibility controls", async () => {
+    const h = await harness();
+    await h.message();
+    const task = taskOf(h);
+    expect(htmlOf(h.cards()[0]).split("\n")[0]).toBe("<p>📋</p>");
+    expect(htmlOf(h.cards()[0])).toContain('data="task:due:' + task.id + '">✏️</tg-button>');
+    expect(htmlOf(h.cards()[0])).toContain('data="task:claim:' + task.id + '">➕</tg-button>');
+    await h.tap(task, "claim");
+    expect(htmlOf(h.edits().at(-1)!)).toContain('data="task:release:' + task.id + '">➖</tg-button>');
+    await h.tap(task, "release");
+    expect(taskOf(h).assignee_telegram_id).toBeNull();
+    expect(htmlOf(h.edits().at(-1)!)).toContain('data="task:claim:' + task.id + '">➕</tg-button>');
+    await h.message("/tasks all");
+    expect(htmlOf(h.calls.at(-1)!)).not.toContain("<p>📋</p>");
+    expect(htmlOf(h.calls.at(-1)!)).toContain("<table bordered striped compact>");
+    expect(h.calls.filter((c) => c.method === "sendMessage").every((c) => !htmlOf(c).startsWith("📋"))).toBe(true);
   });
   it("uses native keyboard controls on small notices and clears them on completion", async () => {
     const h = await harness();
@@ -195,7 +212,7 @@ describe("Compact rich cards and deadline replies", () => {
     h.bot.api.config.use(async (previous, method, payload, signal) => {
       if (
         method === "editMessageText" &&
-        (payload as { rich_message?: { html?: string } }).rich_message?.html?.startsWith("<p><b>")
+        (payload as { rich_message?: { html?: string } }).rich_message?.html?.startsWith("<p>📋</p>\n<p><b>")
       ) {
         entered();
         await gate;

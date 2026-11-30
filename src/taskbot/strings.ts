@@ -74,12 +74,13 @@ export const strings = {
   claimTask: "🙋 من انجامش میدم",
   releaseTask: "👤 مسئول رو بردار",
   setDue: "📅 مهلتش چیه؟",
-  addField: "+",
+  taskCardIcon: "📋",
+  addField: "➕",
   editField: "✏️",
   removeColumn: "حذف",
   cancelEdit: "↩️ انصراف",
   editExpired: "عامو ای گزینه دیگه اعتبار نداره. مداد کنار وضعیت یا اولویت رو دوباره بزن.",
-  removeField: "−",
+  removeField: "➖",
   overdueReminder: (number: number, title: string) =>
     "عامو من کار #" + number + " «" + title + "» ام، مهلتم گذشت و هنوز موندم! چرا انجامم ندادی؟",
   deadlinePrompt: (number: number, timezone: string) =>

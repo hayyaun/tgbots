@@ -46,7 +46,7 @@ export async function harness(analyzer?: TaskAnalyzer) {
       if (
         (state.failReminder && htmlOf({ method, payload: data }).includes("چرا انجامم ندادی")) ||
         state.failRich ||
-        (state.failSend && htmlOf({ method, payload: data }).startsWith("<p><b>"))
+        (state.failSend && htmlOf({ method, payload: data }).startsWith("<p>📋</p>\n<p><b>"))
       )
         throw new Error("rich delivery unavailable");
       result = {
@@ -65,7 +65,11 @@ export async function harness(analyzer?: TaskAnalyzer) {
         chat: { id: Number(data.chat_id), type: "supergroup", title: "Test" },
         text: data.text,
       };
-    } else if (method === "editMessageText" && state.failEdit && htmlOf({ method, payload: data }).startsWith("<p><b>"))
+    } else if (
+      method === "editMessageText" &&
+      state.failEdit &&
+      htmlOf({ method, payload: data }).startsWith("<p>📋</p>\n<p><b>")
+    )
       throw new Error("card unavailable");
     else if (!["answerCallbackQuery", "editMessageText"].includes(method))
       throw new Error("Unexpected method: " + method);
@@ -148,7 +152,8 @@ export async function harness(analyzer?: TaskAnalyzer) {
     } as Update);
     await worker.idle();
   }
-  const cards = () => calls.filter((c) => c.method === "sendRichMessage" && htmlOf(c).startsWith("<p><b>☐ "));
-  const edits = () => calls.filter((c) => c.method === "editMessageText" && htmlOf(c).startsWith("<p><b>"));
+  const cards = () =>
+    calls.filter((c) => c.method === "sendRichMessage" && htmlOf(c).startsWith("<p>📋</p>\n<p><b>☐ "));
+  const edits = () => calls.filter((c) => c.method === "editMessageText" && htmlOf(c).startsWith("<p>📋</p>\n<p><b>"));
   return { bot, store, service, worker, analyze, calls, state, message, tap, cards, edits, log };
 }

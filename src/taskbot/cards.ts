@@ -39,6 +39,7 @@ export function richNotice(text: string): string {
 }
 export function renderTaskCard(task: Task, timezone = DEFAULT_TASK_TIMEZONE): string {
   return [
+    "<p>" + strings.taskCardIcon + "</p>",
     "<p><b>" +
       strings.statusIcons[task.status] +
       " #" +
@@ -75,7 +76,7 @@ export function renderTaskCard(task: Task, timezone = DEFAULT_TASK_TIMEZONE): st
       ":</b> " +
       escapeTaskText(formatDeadline(task, timezone) ?? strings.noDeadline) +
       " " +
-      richButton(strings.addField, "due", task.id) +
+      richButton(strings.editField, "due", task.id) +
       "</p>",
   ].join("\n");
 }
