@@ -218,8 +218,19 @@ describe("TaskouBot deadlines and rich lists", () => {
     const call = h.calls.at(-1)!;
     expect(call.method).toBe("sendRichMessage");
     expect(call.payload).toMatchObject({ message_thread_id: 12, rich_message: { is_rtl: true } });
-    expect(html(h)).not.toContain("<table");
-    expect(html(h)).toContain("<h3>");
+    expect(html(h)).toContain("<table bordered striped compact>");
+    expect(html(h).match(/<th>/g)).toHaveLength(6);
+    expect(html(h).match(/<td>/g)).toHaveLength(6);
+    expect(html(h).match(/<tr>/g)).toHaveLength(2);
+    for (const header of [
+      strings.taskNumber,
+      strings.taskTitle,
+      strings.status,
+      strings.priority,
+      strings.assignee,
+      strings.due,
+    ])
+      expect(html(h)).toContain("<th>" + header + "</th>");
     expect(html(h)).toContain("&lt;کاربر&gt;");
     expect(html(h)).toContain('type="callback_data"');
     expect(html(h)).toContain("#1");

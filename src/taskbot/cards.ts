@@ -86,43 +86,62 @@ export function renderDeletionConfirmation(number: number, token: string): strin
   );
 }
 export function renderRichTaskList(tasks: Task[], failed: TaskRequest[], timezone: string, title: string): string {
-  const content = ["<h3>" + escapeTaskText(title) + "</h3>"];
-  for (const task of tasks)
+  const headers = [
+    strings.taskNumber,
+    strings.taskTitle,
+    strings.status,
+    strings.priority,
+    strings.assignee,
+    strings.due,
+  ];
+  const rows = tasks.map(
+    (task) =>
+      '<tr><td><tg-button type="callback_data" style="link" data="task:show:' +
+      task.id +
+      '">#' +
+      task.number +
+      "</tg-button></td><td>" +
+      escapeTaskText([...task.title].slice(0, 80).join("")) +
+      "</td><td>" +
+      strings.statusIcons[task.status] +
+      " " +
+      strings.statusNames[task.status] +
+      "</td><td>" +
+      strings.priorityNames[task.priority] +
+      "</td><td>" +
+      assigneeText(task, 40) +
+      "</td><td>" +
+      escapeTaskText(formatDeadline(task, timezone) ?? strings.noDeadline) +
+      "</td></tr>",
+  );
+  const content = ["<h2>" + escapeTaskText(title) + "</h2>"];
+  if (tasks.length)
     content.push(
-      "<p>" +
-        richButton("#" + task.number + " " + [...task.title].slice(0, 80).join(""), "show", task.id) +
-        "<br>" +
-        strings.statusIcons[task.status] +
-        " " +
-        strings.statusNames[task.status] +
-        " · " +
-        strings.priorityNames[task.priority] +
-        "<br>" +
-        strings.assignee +
-        ": " +
-        assigneeText(task, 40) +
-        "<br>" +
-        strings.due +
-        ": " +
-        escapeTaskText(formatDeadline(task, timezone) ?? strings.noDeadline) +
-        "</p>",
+      "<table bordered striped compact><tr>" +
+        headers.map((header) => "<th>" + escapeTaskText(header) + "</th>").join("") +
+        "</tr>" +
+        rows.join("") +
+        "</table>",
     );
-  if (!tasks.length) content.push(richNotice(strings.noTasks));
+  else content.push("<p>" + escapeTaskText(strings.noTasks) + "</p>");
   if (failed.length)
     content.push(
       "<h3>" +
         escapeTaskText(strings.failedRequests) +
-        "</h3>" +
+        "</h3><ul>" +
         failed
           .map(
             (request) =>
-              "<p>" +
+              "<li>" +
               escapeTaskText([...request.request_text].slice(0, 60).join("")) +
-              " " +
-              richButton(strings.retry, "retry", request.id) +
-              "</p>",
+              ' <tg-button type="callback_data" data="task:retry:' +
+              request.id +
+              '">' +
+              escapeTaskText(strings.retry) +
+              "</tg-button></li>",
           )
-          .join(""),
+          .join("") +
+        "</ul>",
     );
   return content.join("\n");
 }
