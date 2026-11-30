@@ -44,7 +44,7 @@ async function overdue(h: H) {
 }
 
 describe("Compact rich cards and deadline replies", () => {
-  it("keeps all controls inside rich HTML and places field buttons beside their values", async () => {
+  it("keeps task controls inside rich HTML and places field buttons beside their values", async () => {
     const h = await harness();
     await h.message();
     const task = taskOf(h);
@@ -59,12 +59,45 @@ describe("Compact rich cards and deadline replies", () => {
     expect(html).toContain("&lt;کاربر&gt;");
     await h.tap(task);
     expect(h.edits().at(-1)!.payload).not.toHaveProperty("text");
-    expect(htmlOf(h.edits().at(-1)!)).toContain('data="task:open:' + task.id + '"');
+    expect(htmlOf(h.edits().at(-1)!)).toContain('style="primary" data="task:open:' + task.id + '"');
     expect(
       h.calls
-        .filter((c) => c.payload.reply_markup && "inline_keyboard" in (c.payload.reply_markup as object))
+        .filter(
+          (c) =>
+            htmlOf(c).startsWith("<p><b>") &&
+            c.payload.reply_markup &&
+            "inline_keyboard" in (c.payload.reply_markup as object),
+        )
         .every((c) => (c.payload.reply_markup as { inline_keyboard: unknown[] }).inline_keyboard.length === 0),
     ).toBe(true);
+  });
+  it("uses native keyboard controls on small notices and clears them on completion", async () => {
+    const h = await harness();
+    await h.message();
+    const task = taskOf(h);
+    const request = h.store.requests.get(task.request_id)!;
+    const pending = h.calls.find((c) => c.method === "sendMessage" && c.payload.text === strings.creating)!;
+    expect(pending.payload).not.toHaveProperty("rich_message");
+    expect(pending.payload).not.toHaveProperty("parse_mode");
+    expect(pending.payload.reply_markup).toMatchObject({
+      inline_keyboard: [[{ text: strings.retry, callback_data: "task:retry:" + request.id }]],
+    });
+    const completed = h.calls.find(
+      (c) => c.method === "editMessageText" && c.payload.text === strings.created(task.title, task.number),
+    )!;
+    expect(completed.payload.reply_markup).toEqual({ inline_keyboard: [] });
+    expect(completed.payload).not.toHaveProperty("parse_mode");
+    expect(completed.payload.text).toContain("<کاربر>"); // Plain text must keep user-provided angle brackets literal.
+  });
+  it("uses a native keyboard card link on a small overdue reminder", async () => {
+    const h = await harness();
+    const { task } = await overdue(h);
+    await h.service.remind(task.id);
+    const sent = reminders(h)[0];
+    expect(htmlOf(sent)).not.toContain("<tg-button");
+    expect(sent.payload.reply_markup).toMatchObject({
+      inline_keyboard: [[{ text: strings.showCard, callback_data: "task:show:" + task.id }]],
+    });
   });
   it("opens a selective reply prompt in the card's topic and applies its date", async () => {
     const h = await harness();

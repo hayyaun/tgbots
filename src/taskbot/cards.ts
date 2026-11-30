@@ -1,3 +1,4 @@
+import { InlineKeyboard } from "grammy";
 import { DEFAULT_TASK_TIMEZONE, formatDeadline } from "./dates";
 import { strings } from "./strings";
 import type { Task, TaskRequest } from "./types";
@@ -14,7 +15,12 @@ export function assigneeText(task: Task, limit = 255): string {
         "</a>"
     : escapeTaskText(strings.unassigned);
 }
-export function richButton(label: string, action: string, id: string, style = "link"): string {
+export function richButton(
+  label: string,
+  action: string,
+  id: string,
+  style: "link" | "primary" | "success" | "danger" = "link",
+): string {
   return (
     '<tg-button type="callback_data" style="' +
     style +
@@ -39,18 +45,20 @@ export function renderTaskCard(task: Task, timezone = DEFAULT_TASK_TIMEZONE): st
       task.number +
       " " +
       escapeTaskText(task.title) +
-      "</b><br>" +
+      "</b></p><p>" +
       escapeTaskText(task.description).replace(/\n/g, "<br>") +
       "</p>",
-    "<p>" +
+    "<p><b>" +
+      strings.status +
+      ":</b> " +
       strings.statusNames[task.status] +
-      " · " +
+      " · <b>" +
       strings.priority +
-      ": " +
+      ":</b> " +
       strings.priorityNames[task.priority] +
-      "<br>" +
+      "<br><b>" +
       strings.assignee +
-      ": " +
+      ":</b> " +
       assigneeText(task) +
       " " +
       richButton(
@@ -58,32 +66,35 @@ export function renderTaskCard(task: Task, timezone = DEFAULT_TASK_TIMEZONE): st
         task.assignee_telegram_id === null ? "claim" : "release",
         task.id,
       ) +
-      "<br>" +
+      "<br><b>" +
       strings.due +
-      ": " +
+      ":</b> " +
       escapeTaskText(formatDeadline(task, timezone) ?? strings.noDeadline) +
       " " +
       richButton(strings.addField, "due", task.id) +
       "</p>",
     "<p>" +
-      richButton(terminal ? strings.reopen : strings.markDone, terminal ? "open" : "done", task.id) +
-      "　" +
-      richButton(strings.removeTask, "delete", task.id) +
+      richButton(
+        terminal ? strings.reopen : strings.markDone,
+        terminal ? "open" : "done",
+        task.id,
+        terminal ? "primary" : "success",
+      ) +
+      " " +
+      richButton(strings.removeTask, "delete", task.id, "danger") +
       "</p>",
   ].join("\n");
 }
-export function renderAcknowledgement(text: string, requestId: string, retry: boolean): string {
-  return richNotice(text) + (retry ? "<p>" + richButton(strings.retry, "retry", requestId) + "</p>" : "");
+export function retryKeyboard(requestId: string): InlineKeyboard {
+  return new InlineKeyboard().text(strings.retry, "task:retry:" + requestId);
 }
-export function renderDeletionConfirmation(number: number, token: string): string {
-  return (
-    richNotice(strings.deleteQuestion(number)) +
-    "<p>" +
-    richButton(strings.confirmDelete, "delete_confirm", token, "danger") +
-    "　" +
-    richButton(strings.keepTask, "delete_cancel", token) +
-    "</p>"
-  );
+export function deletionKeyboard(token: string): InlineKeyboard {
+  return new InlineKeyboard()
+    .text(strings.confirmDelete, "task:delete_confirm:" + token)
+    .text(strings.keepTask, "task:delete_cancel:" + token);
+}
+export function taskLinkKeyboard(taskId: string): InlineKeyboard {
+  return new InlineKeyboard().text(strings.showCard, "task:show:" + taskId);
 }
 export function renderRichTaskList(tasks: Task[], failed: TaskRequest[], timezone: string, title: string): string {
   const headers = [
@@ -148,12 +159,6 @@ export function renderRichTaskList(tasks: Task[], failed: TaskRequest[], timezon
 
 export function renderOverdueReminder(task: Task): string {
   return (
-    "<p>😢 " +
-    assigneeText(task) +
-    " " +
-    escapeTaskText(strings.overdueReminder(task.number, task.title)) +
-    "</p><p>" +
-    richButton(strings.showCard, "show", task.id) +
-    "</p>"
+    "<p>😢 " + assigneeText(task) + " " + escapeTaskText(strings.overdueReminder(task.number, task.title)) + "</p>"
   );
 }

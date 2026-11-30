@@ -1,5 +1,5 @@
 import { type Bot } from "grammy";
-import { renderAcknowledgement, renderTaskCard, richNotice, renderOverdueReminder } from "./cards";
+import { renderTaskCard, richNotice, renderOverdueReminder, retryKeyboard, taskLinkKeyboard } from "./cards";
 import { strings } from "./strings";
 import type { Task, TaskRequest, Workspace } from "./types";
 
@@ -22,16 +22,17 @@ export interface TaskTelegram {
 export class BotTaskTelegram implements TaskTelegram {
   constructor(private readonly bot: Bot) {}
   async acknowledge(request: TaskRequest, text: string, retry: boolean) {
-    const rich = { html: renderAcknowledgement(text, request.id, retry), is_rtl: true };
+    const reply_markup = retry ? retryKeyboard(request.id) : { inline_keyboard: [] };
     if (request.acknowledgement_message_id !== null) {
-      await this.bot.api.editMessageText(request.source_chat_id.toString(), request.acknowledgement_message_id, rich, {
-        reply_markup: { inline_keyboard: [] },
+      await this.bot.api.editMessageText(request.source_chat_id.toString(), request.acknowledgement_message_id, text, {
+        reply_markup,
       });
       return request.acknowledgement_message_id;
     }
-    const sent = await this.bot.api.sendRichMessage(request.source_chat_id.toString(), rich, {
+    const sent = await this.bot.api.sendMessage(request.source_chat_id.toString(), text, {
       message_thread_id: request.source_thread_id ?? undefined,
       reply_parameters: { message_id: request.source_message_id, allow_sending_without_reply: true },
+      reply_markup,
     });
     return sent.message_id;
   }
@@ -70,6 +71,7 @@ export class BotTaskTelegram implements TaskTelegram {
       workspace.telegram_chat_id.toString(),
       { html: renderOverdueReminder(task), is_rtl: true },
       {
+        reply_markup: taskLinkKeyboard(task.id),
         message_thread_id: threadId ?? undefined,
         ...(task.card_chat_id === workspace.telegram_chat_id &&
         task.card_message_id !== null &&

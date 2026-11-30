@@ -11,9 +11,17 @@ function html(h: Harness) {
   return (call.payload.rich_message as { html: string; is_rtl: boolean }).html;
 }
 function confirmation(h: Harness) {
-  const call = h.calls.filter((c) => c.method === "sendRichMessage" && htmlOf(c).includes("کلا حذف کنیم")).at(-1)!;
-  const data = /data="(task:delete_confirm:[^"]+)"/.exec(htmlOf(call))![1];
-  return { data, messageId: 1001 + h.calls.indexOf(call) };
+  const call = h.calls
+    .filter(
+      (c) =>
+        c.method === "sendMessage" &&
+        c.payload.text === strings.deleteQuestion([...h.store.records.values()][0].number),
+    )
+    .at(-1)!;
+  const keyboard = call.payload.reply_markup as { inline_keyboard: { callback_data: string }[][] };
+  expect(keyboard.inline_keyboard[0]).toHaveLength(2);
+  expect(call.payload).not.toHaveProperty("rich_message");
+  return { data: keyboard.inline_keyboard[0][0].callback_data, messageId: 1001 + h.calls.indexOf(call) };
 }
 
 describe("TaskouBot numbered tasks and assignment", () => {
@@ -207,7 +215,7 @@ describe("TaskouBot deadlines and rich lists", () => {
     const request = [...h.store.requests.values()][0];
     expect(request).toMatchObject({ state: "ignored", error_code: "DUE_CLARIFICATION" });
     expect(h.store.records.size).toBe(0);
-    expect(htmlOf(h.calls.at(-1)!)).toBe(richNotice(strings.unclearDue));
+    expect(htmlOf(h.calls.at(-1)!)).toBe(strings.unclearDue);
     expect(await h.store.retry(request.id, request.workspace_id, new Date())).toBe(false);
     expect(h.analyze).toHaveBeenCalledTimes(1);
   });

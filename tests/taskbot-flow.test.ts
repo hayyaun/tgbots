@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import { harness, draft, htmlOf } from "./support/taskbot-harness";
 import { TaskAnalysisError } from "../src/taskbot/ai";
 import { defaultDeadline } from "../src/taskbot/dates";
-import { richNotice } from "../src/taskbot/cards";
 import { strings } from "../src/taskbot/strings";
 
 describe("تسکو full Telegram task flow", () => {
@@ -32,9 +31,7 @@ describe("تسکو full Telegram task flow", () => {
     expect(htmlOf(h.cards()[0])).toContain(">🗑️</tg-button>");
     expect(h.calls.some((c) => c.method === "createForumTopic")).toBe(false);
     expect(
-      h.calls.some(
-        (c) => htmlOf(c) === richNotice(strings.created(draft.title, [...h.store.records.values()][0].number)),
-      ),
+      h.calls.some((c) => htmlOf(c) === strings.created(draft.title, [...h.store.records.values()][0].number)),
     ).toBe(true);
   });
   it("done/reopen uses explicit states, preserves first completer on duplicate taps, and clears metadata on reopen", async () => {
@@ -107,9 +104,7 @@ describe("تسکو full Telegram task flow", () => {
     expect(h.calls.find((c) => c.method === "createForumTopic")!.payload.name).toBe("کارها");
     expect(h.cards()).toHaveLength(2);
     expect(h.cards().every((c) => c.payload.message_thread_id === 99)).toBe(true);
-    expect(
-      h.calls.some((c) => htmlOf(c).startsWith(richNotice(strings.creating)) && c.payload.message_thread_id === 12),
-    ).toBe(true);
+    expect(h.calls.some((c) => htmlOf(c) === strings.creating && c.payload.message_thread_id === 12)).toBe(true);
   });
   it("persists a draft when topic permission fails and retries delivery without charging for AI again", async () => {
     const h = await harness();
@@ -149,7 +144,7 @@ describe("تسکو full Telegram task flow", () => {
     expect(request.state).toBe("ignored");
     expect(h.store.records.size).toBe(0);
     expect(await h.store.retry(request.id, request.workspace_id, new Date())).toBe(false);
-    expect(h.calls.some((c) => htmlOf(c) === richNotice(strings.ignored))).toBe(true);
+    expect(h.calls.some((c) => htmlOf(c) === strings.ignored)).toBe(true);
   });
   it("enforces admin-only topic linking and uses an existing topic without creating another", async () => {
     const h = await harness();
@@ -261,10 +256,7 @@ describe("TaskouBot delivery and status regressions", () => {
     });
     const entered = vi.fn();
     h.bot.api.config.use(async (previous, method, payload, signal) => {
-      if (
-        method === "sendRichMessage" &&
-        (payload as { rich_message?: { html?: string } }).rich_message?.html?.startsWith(richNotice(strings.creating))
-      ) {
+      if (method === "sendMessage" && (payload as { text?: string }).text === strings.creating) {
         entered();
         await gate;
       }
@@ -279,12 +271,8 @@ describe("TaskouBot delivery and status regressions", () => {
     await h.worker.idle();
     const request = [...h.store.requests.values()][0];
     await h.service.status(request);
-    expect(
-      h.calls.filter((c) => c.method === "sendRichMessage" && htmlOf(c).startsWith(richNotice(strings.creating))),
-    ).toHaveLength(1);
-    expect(htmlOf(h.calls.at(-1)!)).toBe(
-      richNotice(strings.created(draft.title, [...h.store.records.values()][0].number)),
-    );
+    expect(h.calls.filter((c) => c.method === "sendMessage" && htmlOf(c) === strings.creating)).toHaveLength(1);
+    expect(htmlOf(h.calls.at(-1)!)).toBe(strings.created(draft.title, [...h.store.records.values()][0].number));
     expect(h.calls.at(-1)!.payload.reply_markup).toMatchObject({ inline_keyboard: [] });
   });
   it("recovers delivery to a replaced topic without running AI again", async () => {

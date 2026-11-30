@@ -1,6 +1,6 @@
 import { type Bot, type Context } from "grammy";
 import type { User } from "grammy/types";
-import { escapeTaskText, renderDeletionConfirmation, renderRichTaskList, richNotice } from "./cards";
+import { escapeTaskText, deletionKeyboard, renderRichTaskList, richNotice } from "./cards";
 import { DeleteConfirmations } from "./confirmations";
 import { parseDeadlineCommand, validTimezone } from "./dates";
 import { extractTaskInput, MAX_TASK_INPUT_LENGTH, parseTaskAction, parseTaskNumber } from "./input";
@@ -338,26 +338,16 @@ export function setupTaskHandlers(bot: Bot, service: TaskService, worker: TaskWo
           return reply(ctx, confirmation.result === "foreign" ? strings.deletionOwnerOnly : strings.deletionExpired);
         if (action.action === "delete_cancel")
           await bot.api
-            .editMessageText(
-              workspace.telegram_chat_id.toString(),
-              confirmation.messageId,
-              { html: richNotice(strings.deletionCancelled), is_rtl: true },
-              {
-                reply_markup: { inline_keyboard: [] },
-              },
-            )
+            .editMessageText(workspace.telegram_chat_id.toString(), confirmation.messageId, strings.deletionCancelled, {
+              reply_markup: { inline_keyboard: [] },
+            })
             .catch(() => {});
         else {
           await service.remove(confirmation.taskId, workspace);
           await bot.api
-            .editMessageText(
-              workspace.telegram_chat_id.toString(),
-              confirmation.messageId,
-              { html: richNotice(strings.deleted), is_rtl: true },
-              {
-                reply_markup: { inline_keyboard: [] },
-              },
-            )
+            .editMessageText(workspace.telegram_chat_id.toString(), confirmation.messageId, strings.deleted, {
+              reply_markup: { inline_keyboard: [] },
+            })
             .catch(() => {});
         }
         return;
@@ -375,13 +365,10 @@ export function setupTaskHandlers(bot: Bot, service: TaskService, worker: TaskWo
       if (!task || task.workspace_id !== workspace.id) return reply(ctx, strings.unavailable);
       if (action.action === "delete") {
         const token = confirmations.issue(task.id, workspace.id, ctx.from.id);
-        const sent = await bot.api.sendRichMessage(
-          ctx.chat!.id,
-          { html: renderDeletionConfirmation(task.number, token), is_rtl: true },
-          {
-            message_thread_id: ctx.msg?.message_thread_id,
-          },
-        );
+        const sent = await bot.api.sendMessage(ctx.chat!.id, strings.deleteQuestion(task.number), {
+          message_thread_id: ctx.msg?.message_thread_id,
+          reply_markup: deletionKeyboard(token),
+        });
         confirmations.bind(token, sent.message_id);
         return;
       }
