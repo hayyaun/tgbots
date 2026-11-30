@@ -4,7 +4,7 @@ TaskouBot manages group-owned tasks in the shared five-bot process. All replies,
 
 ## Commands and controls
 
-- `/task <instruction>` or an addressed `@TaskouBot` message creates a task. Reply to another message to include its text/caption as context.
+- `/task <instruction>` or an addressed `@TaskouBot` message creates a task. Reply to another message to include its text/caption as context. A /task command replying to a real person also assigns the task to that person; bot/anonymous-chat identities are excluded. The identity is saved before queued AI processing, so retries preserve it.
 - `/task 24` shows task #24 in the current group. Numbers are unique within a workspace and are never reused after removal.
 - `/tasks` lists the latest 20 active tasks. Filters: `mine`, `overdue`, `todo`, `in_progress`, `blocked`, `done`, `cancelled`, `all`. Compatible filters can be combined, such as `/tasks mine overdue` or `/tasks done mine`.
 - `/assign 24` takes responsibility yourself. Reply to a person's message with `/assign 24` to assign that person; Telegram identity mentions are also supported. A plain username is accepted only if it matches a verified user object in that update, such as its sender/replied-to user. Unknown names are never converted into guessed user IDs. Anonymous group identities and bots cannot be assignees. `/unassign 24` clears the assignee.
@@ -13,9 +13,9 @@ TaskouBot manages group-owned tasks in the shared five-bot process. All replies,
 - `/timezone` shows the workspace timezone. An administrator can use `/timezone Asia/Tehran` or another valid IANA timezone. Defaults to Asia/Tehran. Changing this setting changes display and future input interpretation; stored UTC deadline instants remain unchanged.
 - `/settaskstopic` selects the current forum topic for new task cards; group administrator only. `/start` and `/help` show instructions.
 
-Task cards have explicit state buttons with emojis. Active cards place the trash button beside Done. Terminal cards provide Reopen plus trash. Anyone in the group can use the collaboration controls. Claiming an already assigned task does not silently replace its assignee; an explicit assignment command can reassign it. Repeated state taps are idempotent; the first completion actor/time is preserved until the task leaves Done.
+Task cards are rich RTL HTML with Done/Reopen and icon-only trash controls inside the message. Start/Blocked/Cancel buttons are removed; /status still supports those states. A + beside an unassigned owner claims the task yourself; − releases it. Assign someone else with the existing reply-based /assign command. A + beside the deadline opens a selective ForceReply prompt, bound to the initiating user, chat, topic and prompt message for five minutes. Invalid dates re-prompt; پاک clears the deadline and بیخیال or /cancel cancels the prompt. Prompts are bounded in memory and expire on restart. Repeated state taps preserve completion metadata until the task leaves Done.
 
-Lists use the supported Telegram `sendRichMessage` API with `rich_message.html` and `is_rtl: true`, including a compact table, status icons, assignee links, deadlines and inline task-number buttons. All dynamic text is escaped. List previews are bounded for rich-message limits; full task descriptions remain on their cards. Rich messages were introduced in Bot API10.1 and remain available in10.5; grammY1.48 already exposes the API without a custom transport.
+Cards, task lists, retry controls and deletion confirmations use the supported sendRichMessage/editMessageText APIs with rich_message.html and is_rtl: true. Dynamic text is escaped. Lists use stacked entries instead of a wide table for narrow screens; task-number links open fresh cards. Legacy keyboards are cleared when cards are edited. Rich messages were introduced in Bot API 10.1 and inline rich buttons in 10.3; grammY 1.48 exposes these APIs directly.
 
 ## Deadlines and AI
 
@@ -23,13 +23,23 @@ GPT-6 Luna uses the supported Responses API with strict structured output, reaso
 
 The AI extracts calendar components rather than converting Persian dates itself. `@internationalized/date` validates Gregorian/Persian dates and converts them in the workspace timezone. Date-only deadlines mean the end of that local day; an explicit time is kept to minute precision. Ambiguous/nonexistent DST wall-clock times are rejected. Relative-day extraction is bounded to a decade in either direction and calculated from the original Telegram message time and snapshotted request timezone, including after a queue retry or later timezone change.
 
+If no deadline is stated, creation defaults to the end of the seventh local calendar day after the original message date, using its saved timezone. This applies to new tasks; historical undated tasks and an explicitly cleared deadline retain NULL. Explicit dates take precedence. Vague “in a few days” without an exact count requires clarification.
+
 If a deadline needs clarification, the request is marked ignored with the controlled DUE_CLARIFICATION code and the bot asks for the full task request again with a precise deadline. It does not create a task with an invented date or keep charging for retries of the same ambiguous request. Task text is always Persian; proper names, links and code identifiers are preserved. Numeric token usage is logged without request text/provider response bodies.
 
 ## Permanent removal
 
 Trash opens a five-minute confirmation bound to the requesting Telegram user and workspace. Confirmation edits target the saved confirmation-message address, never an arbitrary callback-origin message. Cancellation, another user/group, expiration or a process restart cannot delete the task.
 
-Confirmation permanently deletes the Task record in a transaction and clears its stored request text. A minimal ignored request receipt (TASK_DELETED) retains source identifiers for deduplication, so old updates/retry buttons cannot resurrect it. Numbers are not reused. The bot removes its canonical Telegram card when permitted. The owner explicitly approved replacing an undeletable card with a short deleted notice and no controls; Telegram's deletion limit is48hours. If even editing is unavailable, a controlled failure is logged while the task remains removed. Earlier copied cards/list messages are not an exhaustive message-history registry; their stale actions no longer find the removed task.
+Confirmation permanently deletes the Task record in a transaction and clears its stored request text. Initial-assignee metadata is also cleared. A minimal ignored request receipt (TASK_DELETED) retains source identifiers for deduplication, so old updates/retry buttons cannot resurrect it. Numbers are not reused. The bot removes its canonical Telegram card when permitted. The owner explicitly approved replacing an undeletable card with a short deleted notice and no controls; Telegram's deletion limit is48hours. If even editing is unavailable, a controlled failure is logged while the task remains removed. Earlier copied cards/list messages are not an exhaustive message-history registry; their stale actions no longer find the removed task.
+
+## Overdue reminders
+
+Approved migration 20261130020000_task_assignment_reminders adds two nullable initial-assignee fields on task_requests, two nullable reminder fields on tasks, a paired-assignee check and a status/reminder/deadline index. Existing task content and deadlines stay unchanged. This additive schema supports applying the migration before app recreation without restarting data services.
+
+The worker scans overdue assigned Todo/In progress/Blocked tasks and sends one rich Persian reminder with a sad emoji, a Telegram identity mention and the “why didn't you finish me?” question. It uses the Tasks destination and replies to the canonical card when it belongs to the same chat/topic. Done/Cancelled/unassigned/undated/future tasks are excluded. The current assignee is read under the same task lock used by edits. Reminders and creation jobs share two slots with alternating priority. A 120-second database lease prevents concurrent sends and hot retries; successful sends save a receipt. Failures retry after lease expiry. Changing a deadline resets its receipt; reassigning or reopening alone does not repeat a delivered reminder.
+
+Delivery is at least once: a crash or ambiguous response after Telegram sends but before saving success can duplicate a reminder. The Bot API has no client send-idempotency key. The single-poller constraint and existing ordering limitations still apply. Existing assigned active tasks already overdue become eligible after rollout. Tests never connect to a local database.
 
 ## Configuration and group setup
 

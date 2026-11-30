@@ -191,7 +191,9 @@ describe("TaskouBot real OpenAI SDK contract", () => {
     expect(strings.title).toBe("تسکو");
     expect(strings.help("TaskouBot")).toContain("همون تسکه");
     for (const [key, value] of Object.entries(strings)) {
-      if (typeof value === "string") expect(value, key).toMatch(/[آ-ی]/);
+      const icons: Record<string, string> = { addField: "+", removeField: "−", removeTask: "🗑️" };
+      if (key in icons) expect(value, key).toBe(icons[key]);
+      else if (typeof value === "string") expect(value, key).toMatch(/[آ-ی]/);
     }
     for (const value of Object.values(strings.commands)) expect(value).toMatch(/[آ-ی]/);
     for (const value of Object.values(strings.priorityNames)) expect(value).toMatch(/[آ-ی]/);

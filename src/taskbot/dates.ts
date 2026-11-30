@@ -73,6 +73,9 @@ export function resolveDeadline(input: DateInput, timezone: string, requestedAt:
     throw new DeadlineInputError();
   }
 }
+export function defaultDeadline(requestedAt: Date, timezone: string): Deadline {
+  return resolveDeadline({ calendar: "gregorian", date: null, relative_days: 7, time: null }, timezone, requestedAt);
+}
 export function parseDeadlineCommand(input: string, timezone: string): Deadline {
   const normalized = normalizeDigits(input.trim());
   if (["clear", "حذف", "پاک", "ندارد"].includes(normalized.toLowerCase())) return { due_at: null, due_has_time: false };

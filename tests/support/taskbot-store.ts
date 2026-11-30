@@ -87,6 +87,8 @@ export class MemoryTaskStore implements TaskStore {
     const request: TaskRequest = {
       id: randomUUID(),
       ...input,
+      initial_assignee_telegram_id: input.initial_assignee_telegram_id ?? null,
+      initial_assignee_name: input.initial_assignee_name ?? null,
       state: "pending",
       lease_until: null,
       attempts: 0,
@@ -148,8 +150,10 @@ export class MemoryTaskStore implements TaskStore {
       ...draft,
       status: "todo",
       number: this.workspaces.get(current.workspace_id)!.next_task_number++,
-      assignee_telegram_id: null,
-      assignee_name: null,
+      assignee_telegram_id: current.initial_assignee_telegram_id,
+      assignee_name: current.initial_assignee_name,
+      overdue_reminded_at: null,
+      overdue_reminder_lease_until: null,
       completed_at: null,
       completed_by_telegram_id: null,
       card_chat_id: null,
@@ -175,7 +179,7 @@ export class MemoryTaskStore implements TaskStore {
   }
   async deadline(id: string, deadline: Deadline) {
     const row = this.records.get(id)!;
-    Object.assign(row, deadline);
+    Object.assign(row, deadline, { overdue_reminded_at: null, overdue_reminder_lease_until: null });
     return { ...row };
   }
   async transition(id: string, desired: TaskStatus, actorId: bigint, now: Date) {
@@ -197,6 +201,8 @@ export class MemoryTaskStore implements TaskStore {
       lease_until: null,
       error_code: "TASK_DELETED",
       request_text: "",
+      initial_assignee_telegram_id: null,
+      initial_assignee_name: null,
     });
     this.records.delete(id);
     return { ...row };
@@ -214,6 +220,37 @@ export class MemoryTaskStore implements TaskStore {
       .sort((a, b) => b.number - a.number)
       .slice(0, 20)
       .map((t) => ({ ...t }));
+  }
+  reminderEligible(task: Task, now: Date) {
+    return (
+      ACTIVE_TASK_STATUSES.includes(task.status) &&
+      !!task.due_at &&
+      task.due_at < now &&
+      task.assignee_telegram_id !== null &&
+      task.overdue_reminded_at === null &&
+      (!task.overdue_reminder_lease_until || task.overdue_reminder_lease_until <= now)
+    );
+  }
+  async overdue(now: Date, limit: number) {
+    return [...this.records.values()]
+      .filter((t) => this.reminderEligible(t, now))
+      .sort((a, b) => a.due_at!.getTime() - b.due_at!.getTime())
+      .slice(0, limit)
+      .map((t) => ({ ...t }));
+  }
+  async claimReminder(id: string, now: Date, until: Date) {
+    const task = this.records.get(id);
+    if (!task || !this.reminderEligible(task, now)) return null;
+    task.overdue_reminder_lease_until = until;
+    return { ...task };
+  }
+  async finishReminder(id: string, lease: Date, now: Date) {
+    const task = this.records.get(id);
+    if (!task || task.overdue_reminder_lease_until?.getTime() !== lease.getTime() || task.overdue_reminded_at !== null)
+      return false;
+    task.overdue_reminded_at = now;
+    task.overdue_reminder_lease_until = null;
+    return true;
   }
   async failedRequests(workspaceId: string) {
     return [...this.requests.values()]

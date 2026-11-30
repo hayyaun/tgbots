@@ -1,33 +1,40 @@
 import { describe, expect, it, vi } from "vitest";
-import { harness, draft } from "./support/taskbot-harness";
+import { harness, draft, htmlOf } from "./support/taskbot-harness";
 import { TaskAnalysisError } from "../src/taskbot/ai";
+import { defaultDeadline } from "../src/taskbot/dates";
+import { richNotice } from "../src/taskbot/cards";
 import { strings } from "../src/taskbot/strings";
 
 describe("تسکو full Telegram task flow", () => {
   it("creates an escaped Persian task card in an ordinary group and confirms it", async () => {
     const h = await harness();
-    await h.message();
+    const incoming = await h.message();
     const task = [...h.store.records.values()][0];
-    expect(task).toMatchObject({ ...draft, status: "todo", card_chat_id: -BigInt(1001), card_thread_id: null });
+    expect(task).toMatchObject({
+      ...draft,
+      ...defaultDeadline(new Date(incoming.date * 1000), "Asia/Tehran"),
+      status: "todo",
+      card_chat_id: -BigInt(1001),
+      card_thread_id: null,
+    });
     expect([...h.store.requests.values()][0]).toMatchObject({
       state: "completed",
       requested_by_telegram_id: BigInt(7),
     });
     expect(h.analyze).toHaveBeenCalledTimes(1);
     expect(h.cards()).toHaveLength(1);
-    expect(h.cards()[0].payload.text).toContain("&lt;کاربر&gt;");
-    expect(h.cards()[0].payload.text).toContain("&amp;");
-    expect(h.cards()[0].payload.reply_markup).toMatchObject({
-      inline_keyboard: expect.arrayContaining([
-        [
-          { text: strings.markDone, callback_data: "task:done:" + task.id },
-          { text: strings.removeTask, callback_data: "task:delete:" + task.id },
-        ],
-      ]),
-    });
+    expect(htmlOf(h.cards()[0])).toContain("&lt;کاربر&gt;");
+    expect(htmlOf(h.cards()[0])).toContain("&amp;");
+    expect(h.cards()[0].payload.reply_markup).toEqual({ inline_keyboard: [] });
+    expect(htmlOf(h.cards()[0])).toContain('data="task:done:' + task.id + '"');
+    expect(htmlOf(h.cards()[0])).toContain('data="task:delete:' + task.id + '"');
+    expect(htmlOf(h.cards()[0])).toContain(strings.markDone);
+    expect(htmlOf(h.cards()[0])).toContain(">🗑️</tg-button>");
     expect(h.calls.some((c) => c.method === "createForumTopic")).toBe(false);
     expect(
-      h.calls.some((c) => c.payload.text === strings.created(draft.title, [...h.store.records.values()][0].number)),
+      h.calls.some(
+        (c) => htmlOf(c) === richNotice(strings.created(draft.title, [...h.store.records.values()][0].number)),
+      ),
     ).toBe(true);
   });
   it("done/reopen uses explicit states, preserves first completer on duplicate taps, and clears metadata on reopen", async () => {
@@ -43,14 +50,10 @@ describe("تسکو full Telegram task flow", () => {
       completed_at: completedAt,
     });
     expect(h.edits()).toHaveLength(1);
-    expect(h.edits()[0].payload.reply_markup).toMatchObject({
-      inline_keyboard: expect.arrayContaining([
-        [
-          { text: strings.reopen, callback_data: "task:open:" + task.id },
-          { text: strings.removeTask, callback_data: "task:delete:" + task.id },
-        ],
-      ]),
-    });
+    expect(h.edits()[0].payload.reply_markup).toEqual({ inline_keyboard: [] });
+    expect(htmlOf(h.edits()[0])).toContain('data="task:open:' + task.id + '"');
+    expect(htmlOf(h.edits()[0])).toContain('data="task:delete:' + task.id + '"');
+    expect(htmlOf(h.edits()[0])).toContain(strings.reopen);
     await h.tap(task, "open");
     await h.tap(task, "open");
     expect(h.store.records.get(task.id)).toMatchObject({
@@ -67,7 +70,7 @@ describe("تسکو full Telegram task flow", () => {
     const task = [...h.store.records.values()][0];
     await Promise.all([h.tap(task, "done"), h.tap(task, "open"), h.tap(task, "done", { actorId: 8 })]);
     expect(h.store.records.get(task.id)).toMatchObject({ status: "done", completed_by_telegram_id: BigInt(8) });
-    expect(String(h.edits().at(-1)?.payload.text)).toContain(strings.done);
+    expect(htmlOf(h.edits().at(-1)!)).toContain(strings.done);
   });
   it("never mutates a task from another group, even with a valid callback ID", async () => {
     const h = await harness();
@@ -104,7 +107,9 @@ describe("تسکو full Telegram task flow", () => {
     expect(h.calls.find((c) => c.method === "createForumTopic")!.payload.name).toBe("کارها");
     expect(h.cards()).toHaveLength(2);
     expect(h.cards().every((c) => c.payload.message_thread_id === 99)).toBe(true);
-    expect(h.calls.some((c) => c.payload.text === strings.creating && c.payload.message_thread_id === 12)).toBe(true);
+    expect(
+      h.calls.some((c) => htmlOf(c).startsWith(richNotice(strings.creating)) && c.payload.message_thread_id === 12),
+    ).toBe(true);
   });
   it("persists a draft when topic permission fails and retries delivery without charging for AI again", async () => {
     const h = await harness();
@@ -144,7 +149,7 @@ describe("تسکو full Telegram task flow", () => {
     expect(request.state).toBe("ignored");
     expect(h.store.records.size).toBe(0);
     expect(await h.store.retry(request.id, request.workspace_id, new Date())).toBe(false);
-    expect(h.calls.some((c) => c.payload.text === strings.ignored)).toBe(true);
+    expect(h.calls.some((c) => htmlOf(c) === richNotice(strings.ignored))).toBe(true);
   });
   it("enforces admin-only topic linking and uses an existing topic without creating another", async () => {
     const h = await harness();
@@ -193,9 +198,7 @@ describe("تسکو full Telegram task flow", () => {
     const latest = h.store.records.get(task.id)!;
     expect(latest.status).toBe("done");
     expect(latest.card_message_id).not.toBeNull();
-    expect(h.calls.filter((c) => c.method === "sendMessage" && String(c.payload.text).startsWith("✅ "))).toHaveLength(
-      1,
-    );
+    expect(h.calls.filter((c) => c.method === "sendRichMessage" && htmlOf(c).startsWith("<p><b>✅ "))).toHaveLength(1);
     expect(h.analyze).toHaveBeenCalledTimes(1);
   });
   it("lists only the current group's requested task state and restores a card with Show", async () => {
@@ -258,7 +261,10 @@ describe("TaskouBot delivery and status regressions", () => {
     });
     const entered = vi.fn();
     h.bot.api.config.use(async (previous, method, payload, signal) => {
-      if (method === "sendMessage" && (payload as { text?: string }).text === strings.creating) {
+      if (
+        method === "sendRichMessage" &&
+        (payload as { rich_message?: { html?: string } }).rich_message?.html?.startsWith(richNotice(strings.creating))
+      ) {
         entered();
         await gate;
       }
@@ -273,9 +279,13 @@ describe("TaskouBot delivery and status regressions", () => {
     await h.worker.idle();
     const request = [...h.store.requests.values()][0];
     await h.service.status(request);
-    expect(h.calls.filter((c) => c.method === "sendMessage" && c.payload.text === strings.creating)).toHaveLength(1);
-    expect(h.calls.at(-1)!.payload.text).toBe(strings.created(draft.title, [...h.store.records.values()][0].number));
-    expect(h.calls.at(-1)!.payload.reply_markup).toMatchObject({ inline_keyboard: [[]] });
+    expect(
+      h.calls.filter((c) => c.method === "sendRichMessage" && htmlOf(c).startsWith(richNotice(strings.creating))),
+    ).toHaveLength(1);
+    expect(htmlOf(h.calls.at(-1)!)).toBe(
+      richNotice(strings.created(draft.title, [...h.store.records.values()][0].number)),
+    );
+    expect(h.calls.at(-1)!.payload.reply_markup).toMatchObject({ inline_keyboard: [] });
   });
   it("recovers delivery to a replaced topic without running AI again", async () => {
     const h = await harness();
@@ -290,10 +300,7 @@ describe("TaskouBot delivery and status regressions", () => {
     const task = [...h.store.records.values()][0];
     await h.tap(task, "retry", { raw: "task:retry:" + request.id });
     expect(h.store.requests.get(request.id)!.state).toBe("completed");
-    expect(
-      h.calls.filter((c) => c.method === "sendMessage" && c.payload.parse_mode === "HTML").at(-1)!.payload
-        .message_thread_id,
-    ).toBe(22);
+    expect(h.cards().at(-1)!.payload.message_thread_id).toBe(22);
     expect(h.analyze).toHaveBeenCalledTimes(1);
   });
   it("keeps the maximum task/failed-request list below Telegram's text limit", async () => {

@@ -1,13 +1,14 @@
 import { type Bot, type Context } from "grammy";
 import type { User } from "grammy/types";
-import { deletionKeyboard, renderRichTaskList } from "./cards";
+import { escapeTaskText, renderDeletionConfirmation, renderRichTaskList, richNotice } from "./cards";
 import { DeleteConfirmations } from "./confirmations";
 import { parseDeadlineCommand, validTimezone } from "./dates";
 import { extractTaskInput, MAX_TASK_INPUT_LENGTH, parseTaskAction, parseTaskNumber } from "./input";
 import type { TaskService, TaskWorker } from "./service";
 import { strings } from "./strings";
 import type { TaskListFilter, WorkspaceInput } from "./store";
-import { TASK_STATUSES, type TaskAssignee, type TaskStatus } from "./types";
+import { TASK_STATUSES, type TaskAssignee, type TaskStatus, type Task, type Workspace } from "./types";
+import { TaskInputPrompts, type TaskPrompt } from "./prompts";
 
 function group(ctx: Context): WorkspaceInput | null {
   const chat = ctx.chat;
@@ -78,6 +79,92 @@ const statusAliases: Record<string, TaskStatus> = {
 export function setupTaskHandlers(bot: Bot, service: TaskService, worker: TaskWorker) {
   const store = service.store;
   const confirmations = new DeleteConfirmations();
+  const prompts = new TaskInputPrompts();
+  async function promptFor(ctx: Context, task: Task, workspace: Workspace, hint = "") {
+    if (!ctx.from || ctx.from.is_bot || ctx.msg?.sender_chat) return reply(ctx, strings.invalidAssignee);
+    const text = (hint ? hint + "\n\n" : "") + strings.deadlinePrompt(task.number, workspace.timezone);
+    const sent = await bot.api.sendRichMessage(
+      ctx.chat!.id,
+      {
+        html:
+          '<p><a href="tg://user?id=' +
+          ctx.from.id +
+          '">' +
+          escapeTaskText(ctx.from.first_name) +
+          "</a></p>" +
+          richNotice(text),
+        is_rtl: true,
+      },
+      {
+        message_thread_id: ctx.msg?.message_thread_id,
+        reply_markup: { force_reply: true, selective: true, input_field_placeholder: strings.promptPlaceholder },
+      },
+    );
+    prompts.bind({
+      taskId: task.id,
+      workspaceId: workspace.id,
+      chatId: ctx.chat!.id,
+      threadId: ctx.msg?.message_thread_id ?? null,
+      actorId: ctx.from.id,
+      messageId: sent.message_id,
+    });
+  }
+  async function handlePrompt(ctx: Context, prompt: TaskPrompt) {
+    let complete = false;
+    try {
+      if (["بیخیال", "بی خیال", "cancel", "/cancel"].includes(ctx.msg?.text?.trim().toLowerCase() ?? "")) {
+        complete = true;
+        return await reply(ctx, strings.promptCancelled);
+      }
+      const workspace = await store.workspaceById(prompt.workspaceId);
+      const task = await store.task(prompt.taskId);
+      if (
+        !workspace ||
+        workspace.telegram_chat_id !== BigInt(ctx.chat!.id) ||
+        !task ||
+        task.workspace_id !== workspace.id
+      ) {
+        complete = true;
+        return await reply(ctx, strings.unavailable);
+      }
+      let deadline;
+      try {
+        deadline = parseDeadlineCommand(ctx.msg?.text?.trim() ?? "", workspace.timezone);
+      } catch {
+        return await promptFor(ctx, task, workspace, strings.invalidDue);
+      }
+      if (!(await service.setDeadline(task.id, workspace, deadline))) return await reply(ctx, strings.unavailable);
+      complete = true;
+      await reply(ctx, strings.promptSaved(task.number));
+    } catch {
+      await reply(ctx, strings.updateFailed);
+    } finally {
+      prompts.finish(prompt, complete);
+    }
+  }
+  bot.use(async (ctx, next) => {
+    const info = group(ctx);
+    if (info && ctx.chat) {
+      if (ctx.message?.reply_to_message?.from?.id === bot.botInfo.id) {
+        const match = prompts.acquire(
+          ctx.chat.id,
+          ctx.message.reply_to_message.message_id,
+          ctx.message.message_thread_id ?? null,
+          ctx.message.sender_chat || !ctx.from || ctx.from.is_bot ? 0 : ctx.from.id,
+        );
+        if (match.result === "ok") {
+          await handlePrompt(ctx, match.prompt);
+          return;
+        }
+        if (match.result === "foreign" || match.result === "expired") {
+          await reply(ctx, match.result === "foreign" ? strings.promptOwnerOnly : strings.promptExpired);
+          return;
+        }
+        if (match.result === "busy") return;
+      }
+    }
+    await next();
+  });
   bot.command(["start", "help"], (ctx) => reply(ctx, strings.help(bot.botInfo.username ?? "TaskouBot")));
 
   bot.command("settaskstopic", async (ctx) => {
@@ -197,6 +284,11 @@ export function setupTaskHandlers(bot: Bot, service: TaskService, worker: TaskWo
     if (input.length > MAX_TASK_INPUT_LENGTH) return reply(ctx, strings.inputTooLong);
     try {
       const workspace = await store.workspace(info);
+      const reference = message.reply_to_message;
+      const assignee =
+        /^\/task(?:@\w+)?(?:\s|$)/i.test(message.text ?? "") && reference?.from && !reference.sender_chat
+          ? userAssignee(reference.from)
+          : null;
       const result = await store.reserve({
         workspace_id: workspace.id,
         source_chat_id: BigInt(ctx.chat!.id),
@@ -206,6 +298,8 @@ export function setupTaskHandlers(bot: Bot, service: TaskService, worker: TaskWo
         request_text: input,
         requested_at: new Date(message.date * 1000),
         request_timezone: workspace.timezone,
+        initial_assignee_telegram_id: assignee?.assignee_telegram_id ?? null,
+        initial_assignee_name: assignee?.assignee_name ?? null,
       });
       if (result.created) await service.status(result.request);
       void worker.kick();
@@ -244,16 +338,26 @@ export function setupTaskHandlers(bot: Bot, service: TaskService, worker: TaskWo
           return reply(ctx, confirmation.result === "foreign" ? strings.deletionOwnerOnly : strings.deletionExpired);
         if (action.action === "delete_cancel")
           await bot.api
-            .editMessageText(workspace.telegram_chat_id.toString(), confirmation.messageId, strings.deletionCancelled, {
-              reply_markup: { inline_keyboard: [] },
-            })
+            .editMessageText(
+              workspace.telegram_chat_id.toString(),
+              confirmation.messageId,
+              { html: richNotice(strings.deletionCancelled), is_rtl: true },
+              {
+                reply_markup: { inline_keyboard: [] },
+              },
+            )
             .catch(() => {});
         else {
           await service.remove(confirmation.taskId, workspace);
           await bot.api
-            .editMessageText(workspace.telegram_chat_id.toString(), confirmation.messageId, strings.deleted, {
-              reply_markup: { inline_keyboard: [] },
-            })
+            .editMessageText(
+              workspace.telegram_chat_id.toString(),
+              confirmation.messageId,
+              { html: richNotice(strings.deleted), is_rtl: true },
+              {
+                reply_markup: { inline_keyboard: [] },
+              },
+            )
             .catch(() => {});
         }
         return;
@@ -271,14 +375,17 @@ export function setupTaskHandlers(bot: Bot, service: TaskService, worker: TaskWo
       if (!task || task.workspace_id !== workspace.id) return reply(ctx, strings.unavailable);
       if (action.action === "delete") {
         const token = confirmations.issue(task.id, workspace.id, ctx.from.id);
-        const sent = await ctx.reply(strings.deleteQuestion(task.number), {
-          message_thread_id: ctx.msg?.message_thread_id,
-          reply_markup: deletionKeyboard(token),
-        });
+        const sent = await bot.api.sendRichMessage(
+          ctx.chat!.id,
+          { html: renderDeletionConfirmation(task.number, token), is_rtl: true },
+          {
+            message_thread_id: ctx.msg?.message_thread_id,
+          },
+        );
         confirmations.bind(token, sent.message_id);
         return;
       }
-      if (action.action === "due") return reply(ctx, strings.dueHelp(task.number));
+      if (action.action === "due") return promptFor(ctx, task, workspace);
       if (action.action === "show") {
         await service.show(task.id, workspace);
         return;

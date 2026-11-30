@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { harness, draft } from "./support/taskbot-harness";
+import { harness, draft, htmlOf } from "./support/taskbot-harness";
 import { TaskAnalysisError } from "../src/taskbot/ai";
-import { renderRichTaskList, taskKeyboard } from "../src/taskbot/cards";
+import { renderRichTaskList, renderTaskCard, richNotice } from "../src/taskbot/cards";
 import { TASK_STATUSES } from "../src/taskbot/types";
 import { strings } from "../src/taskbot/strings";
 
@@ -11,11 +11,9 @@ function html(h: Harness) {
   return (call.payload.rich_message as { html: string; is_rtl: boolean }).html;
 }
 function confirmation(h: Harness) {
-  const call = h.calls
-    .filter((c) => c.method === "sendMessage" && String(c.payload.text).includes("کلا حذف کنیم"))
-    .at(-1)!;
-  const keyboard = call.payload.reply_markup as { inline_keyboard: { callback_data: string }[][] };
-  return { data: keyboard.inline_keyboard[0][0].callback_data, messageId: 1001 + h.calls.indexOf(call) };
+  const call = h.calls.filter((c) => c.method === "sendRichMessage" && htmlOf(c).includes("کلا حذف کنیم")).at(-1)!;
+  const data = /data="(task:delete_confirm:[^"]+)"/.exec(htmlOf(call))![1];
+  return { data, messageId: 1001 + h.calls.indexOf(call) };
 }
 
 describe("TaskouBot numbered tasks and assignment", () => {
@@ -33,7 +31,7 @@ describe("TaskouBot numbered tasks and assignment", () => {
     expect([...h.store.records.values()].find((t) => t.card_chat_id === -BigInt(2002))!.number).toBe(1);
     expect(h.analyze).toHaveBeenCalledTimes(3);
     await h.message("/task #۲");
-    expect(h.calls.at(-1)!.payload.text).toContain("#2");
+    expect(htmlOf(h.calls.at(-1)!)).toContain("#2");
   });
   it("does not automatically assign the creator and serializes competing self-claims", async () => {
     const h = await harness();
@@ -65,8 +63,8 @@ describe("TaskouBot numbered tasks and assignment", () => {
       assignee_telegram_id: BigInt(19),
       assignee_name: "<Alice & Co>",
     });
-    expect(h.edits().at(-1)!.payload.text).toContain('href="tg://user?id=19"');
-    expect(h.edits().at(-1)!.payload.text).toContain("&lt;Alice &amp; Co&gt;");
+    expect(htmlOf(h.edits().at(-1)!)).toContain('href="tg://user?id=19"');
+    expect(htmlOf(h.edits().at(-1)!)).toContain("&lt;Alice &amp; Co&gt;");
     await h.message("/unassign 1");
     expect(h.store.records.get(task.id)!.assignee_telegram_id).toBeNull();
   });
@@ -107,7 +105,7 @@ describe("TaskouBot numbered tasks and assignment", () => {
     await h.message(undefined, { chatId: -2002 });
     await h.message("/assign 1", { chatId: -2002 });
     await h.message("/due 1 2026-12-06", { chatId: -2002 });
-    expect(h.store.records.get(first.id)).toMatchObject({ assignee_telegram_id: null, due_at: null });
+    expect(h.store.records.get(first.id)).toMatchObject({ assignee_telegram_id: null, due_at: expect.any(Date) });
     const other = [...h.store.records.values()].find((t) => t.id !== first.id)!;
     expect(other.assignee_telegram_id).toBe(BigInt(7));
     expect(other.due_at).not.toBeNull();
@@ -133,7 +131,7 @@ describe("TaskouBot lifecycle transitions", () => {
       });
     else expect(current).toMatchObject({ completed_by_telegram_id: null, completed_at: null });
     if (from === to) expect(current.completed_at).toEqual(before.completed_at);
-    expect(String(h.edits().at(-1)?.payload.text ?? h.cards()[0].payload.text)).toContain(strings.statusNames[to]);
+    expect(htmlOf(h.edits().at(-1) ?? h.cards()[0])).toContain(strings.statusNames[to]);
   });
   it("puts an emoji trash button beside Done and keeps every callback within Telegram's 64-byte limit", async () => {
     expect(TASK_STATUSES).toEqual(["todo", "in_progress", "blocked", "done", "cancelled"]);
@@ -141,14 +139,15 @@ describe("TaskouBot lifecycle transitions", () => {
     await h.message();
     const task = [...h.store.records.values()][0];
     for (const status of TASK_STATUSES) {
-      const keyboard = taskKeyboard({ ...task, status }).inline_keyboard;
-      expect(keyboard[0][1].text).toBe(strings.removeTask);
-      expect(keyboard[0][0].text).toBe(status === "done" || status === "cancelled" ? strings.reopen : strings.markDone);
-      for (const row of keyboard)
-        for (const button of row) {
-          expect(button.text).toMatch(/\p{Extended_Pictographic}/u);
-          if ("callback_data" in button) expect(Buffer.byteLength(button.callback_data)).toBeLessThanOrEqual(64);
-        }
+      const content = renderTaskCard({ ...task, status });
+      expect(content).toContain(">🗑️</tg-button>");
+      expect(content).toContain(status === "done" || status === "cancelled" ? strings.reopen : strings.markDone);
+      expect(content).toContain('data="task:claim:' + task.id + '">+</tg-button>');
+      expect(content).toContain('data="task:due:' + task.id + '">+</tg-button>');
+      for (const removed of ["in_progress", "blocked", "cancelled"])
+        expect(content).not.toContain('data="task:' + removed + ":");
+      for (const match of content.matchAll(/data="([^"]+)"/g))
+        expect(Buffer.byteLength(match[1])).toBeLessThanOrEqual(64);
     }
   });
   it("supports Persian status commands and excludes cancelled tasks from the default list", async () => {
@@ -208,7 +207,7 @@ describe("TaskouBot deadlines and rich lists", () => {
     const request = [...h.store.requests.values()][0];
     expect(request).toMatchObject({ state: "ignored", error_code: "DUE_CLARIFICATION" });
     expect(h.store.records.size).toBe(0);
-    expect(h.calls.at(-1)!.payload.text).toBe(strings.unclearDue);
+    expect(htmlOf(h.calls.at(-1)!)).toBe(richNotice(strings.unclearDue));
     expect(await h.store.retry(request.id, request.workspace_id, new Date())).toBe(false);
     expect(h.analyze).toHaveBeenCalledTimes(1);
   });
@@ -219,7 +218,8 @@ describe("TaskouBot deadlines and rich lists", () => {
     const call = h.calls.at(-1)!;
     expect(call.method).toBe("sendRichMessage");
     expect(call.payload).toMatchObject({ message_thread_id: 12, rich_message: { is_rtl: true } });
-    expect(html(h)).toContain("<table bordered striped compact>");
+    expect(html(h)).not.toContain("<table");
+    expect(html(h)).toContain("<h3>");
     expect(html(h)).toContain("&lt;کاربر&gt;");
     expect(html(h)).toContain('type="callback_data"');
     expect(html(h)).toContain("#1");
@@ -318,8 +318,8 @@ describe("TaskouBot permanent removal", () => {
         method: "editMessageText",
         payload: expect.objectContaining({
           message_id: task.card_message_id,
-          text: strings.deleted,
-          reply_markup: expect.objectContaining({ inline_keyboard: [[]] }),
+          rich_message: { html: richNotice(strings.deleted), is_rtl: true },
+          reply_markup: { inline_keyboard: [] },
         }),
       }),
     );

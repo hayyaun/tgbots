@@ -1,3 +1,4 @@
+import { defaultDeadline } from "./dates";
 import { TaskAnalysisError } from "./ai";
 import { ResourceLocks } from "./locks";
 import type { TaskStore } from "./store";
@@ -120,7 +121,13 @@ export class TaskService {
           if (await this.store.finish(request.id, lease, "ignored")) await this.status(request);
           return;
         }
-        task = await this.store.saveDraft(request, lease, analysis.task);
+        task = await this.store.saveDraft(
+          request,
+          lease,
+          analysis.task.due_at === null
+            ? { ...analysis.task, ...defaultDeadline(request.requested_at, request.request_timezone) }
+            : analysis.task,
+        );
         if (!task) return;
       }
       const current = await this.store.request(request.id);
@@ -218,6 +225,25 @@ export class TaskService {
       return task;
     });
   }
+  async remind(id: string, signal?: AbortSignal) {
+    return this.taskLocks.run(id, async () => {
+      if (signal?.aborted) return;
+      const lease = new Date(Date.now() + LEASE_MS);
+      const task = await this.store.claimReminder(id, new Date(), lease);
+      if (!task) return;
+      try {
+        const workspace = await this.store.workspaceById(task.workspace_id);
+        if (!workspace || signal?.aborted) return;
+        const threadId = await this.destination(workspace);
+        if (signal?.aborted || lease.getTime() <= Date.now()) return;
+        await this.telegram.remind(workspace, task, threadId);
+        if (!(await this.store.finishReminder(task.id, lease, new Date())))
+          this.log("OVERDUE_RECEIPT_FAILED", { taskId: task.id });
+      } catch {
+        this.log("OVERDUE_SEND_FAILED", { taskId: task.id });
+      }
+    });
+  }
   async show(id: string, workspace: Workspace) {
     return this.taskLocks.run(id, async () => {
       const task = await this.store.task(id);
@@ -233,6 +259,7 @@ export class TaskWorker {
   private readonly inFlight = new Map<string, Promise<void>>();
   private scanning?: Promise<void>;
   private stopped = false;
+  private preferReminders = false;
   constructor(
     private readonly service: TaskService,
     private readonly log: TaskLog = () => {},
@@ -261,20 +288,36 @@ export class TaskWorker {
   private async scan() {
     const room = 2 - this.inFlight.size;
     if (room <= 0 || this.stopped) return;
-    const due = await this.service.store.due(new Date(), room);
-    for (const request of due) {
-      if (this.stopped || this.inFlight.has(request.id)) continue;
-      const work = this.service
-        .process(request.id, this.controller.signal)
-        .catch(() => {
-          this.log("QUEUE_JOB_FAILED", { requestId: request.id });
-        })
-        .finally(() => {
-          this.inFlight.delete(request.id);
-        });
-      this.inFlight.set(request.id, work);
+    const now = new Date();
+    const [requests, reminders] = await Promise.all([
+      this.service.store.due(now, room),
+      this.service.store.overdue(now, room),
+    ]);
+    const jobs = [];
+    this.preferReminders = !this.preferReminders;
+    for (let i = 0; i < room; i++) {
+      const request = requests[i]
+        ? { key: requests[i].id, run: () => this.service.process(requests[i].id, this.controller.signal) }
+        : null;
+      const reminder = reminders[i]
+        ? {
+            key: "reminder:" + reminders[i].id,
+            run: () => this.service.remind(reminders[i].id, this.controller.signal),
+          }
+        : null;
+      for (const job of this.preferReminders ? [reminder, request] : [request, reminder]) if (job) jobs.push(job);
+    }
+    for (const job of jobs) {
+      if (this.stopped || this.inFlight.size >= 2) break;
+      if (this.inFlight.has(job.key)) continue;
+      const work = job
+        .run()
+        .catch(() => this.log("QUEUE_JOB_FAILED", {}))
+        .finally(() => this.inFlight.delete(job.key));
+      this.inFlight.set(job.key, work);
     }
   }
+
   async idle() {
     await this.scanning;
     await Promise.all([...this.inFlight.values()]);

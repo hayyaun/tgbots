@@ -41,6 +41,8 @@ export interface TaskRequest {
   request_text: string;
   requested_at: Date;
   request_timezone: string;
+  initial_assignee_telegram_id: bigint | null;
+  initial_assignee_name: string | null;
   state: RequestState;
   lease_until: Date | null;
   attempts: number;
@@ -53,6 +55,8 @@ export interface Task extends TaskDraft, TaskAssignee {
   workspace_id: string;
   request_id: string;
   status: TaskStatus;
+  overdue_reminded_at: Date | null;
+  overdue_reminder_lease_until: Date | null;
   number: number;
   completed_by_telegram_id: bigint | null;
   completed_at: Date | null;

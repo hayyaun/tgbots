@@ -8,7 +8,10 @@ import { setupTaskHandlers } from "../../src/taskbot/controller";
 import { strings } from "../../src/taskbot/strings";
 import type { Task } from "../../src/taskbot/types";
 
-type Call = { method: string; payload: Record<string, unknown> };
+export type Call = { method: string; payload: Record<string, unknown> };
+export function htmlOf(call: Call): string {
+  return (call.payload.rich_message as { html?: string } | undefined)?.html ?? String(call.payload.text ?? "");
+}
 export const draft = {
   title: "رفع خطای ورود <کاربر>",
   description: "کاکو، خطای ورود رو بررسی کن & نتیجه رو بگو.",
@@ -26,6 +29,7 @@ export async function harness(analyzer?: TaskAnalyzer) {
     failEdit: false,
     failDelete: false,
     failRich: false,
+    failReminder: false,
   };
   const bot = new Bot("42:TEST_ONLY");
   bot.api.config.use(async (_previous, method, payload) => {
@@ -39,7 +43,12 @@ export async function harness(analyzer?: TaskAnalyzer) {
       result = state.canManageTopics ? { status: "administrator", can_manage_topics: true } : { status: "member" };
     else if (method === "createForumTopic") result = { name: strings.topicName, message_thread_id: 99, icon_color: 0 };
     else if (method === "sendRichMessage") {
-      if (state.failRich) throw new Error("rich delivery unavailable");
+      if (
+        (state.failReminder && htmlOf({ method, payload: data }).includes("چرا انجامم ندادی")) ||
+        state.failRich ||
+        (state.failSend && htmlOf({ method, payload: data }).startsWith("<p><b>"))
+      )
+        throw new Error("rich delivery unavailable");
       result = {
         message_id: 1000 + calls.length,
         date: 1,
@@ -56,7 +65,7 @@ export async function harness(analyzer?: TaskAnalyzer) {
         chat: { id: Number(data.chat_id), type: "supergroup", title: "Test" },
         text: data.text,
       };
-    } else if (method === "editMessageText" && state.failEdit && data.parse_mode === "HTML")
+    } else if (method === "editMessageText" && state.failEdit && htmlOf({ method, payload: data }).startsWith("<p><b>"))
       throw new Error("card unavailable");
     else if (!["answerCallbackQuery", "editMessageText"].includes(method))
       throw new Error("Unexpected method: " + method);
@@ -85,7 +94,7 @@ export async function harness(analyzer?: TaskAnalyzer) {
     const first = text.split(" ")[0];
     const message = {
       message_id: options.id ?? messageId++,
-      date: options.date ?? 1,
+      date: options.date ?? Math.floor(Date.now() / 1000),
       chat: options.private
         ? { id: 7, type: "private", first_name: "User" }
         : {
@@ -139,10 +148,7 @@ export async function harness(analyzer?: TaskAnalyzer) {
     } as Update);
     await worker.idle();
   }
-  const cards = () =>
-    calls.filter(
-      (c) => c.method === "sendMessage" && c.payload.parse_mode === "HTML" && String(c.payload.text).startsWith("☐ "),
-    );
-  const edits = () => calls.filter((c) => c.method === "editMessageText" && c.payload.parse_mode === "HTML");
+  const cards = () => calls.filter((c) => c.method === "sendRichMessage" && htmlOf(c).startsWith("<p><b>☐ "));
+  const edits = () => calls.filter((c) => c.method === "editMessageText" && htmlOf(c).startsWith("<p><b>"));
   return { bot, store, service, worker, analyze, calls, state, message, tap, cards, edits, log };
 }

@@ -199,6 +199,8 @@ model TaskRequest {
 
   requested_at     DateTime @default(now()) @db.Timestamptz(3)
   request_timezone String   @default("Asia/Tehran") @db.VarChar(64)
+  initial_assignee_telegram_id BigInt? @db.BigInt
+  initial_assignee_name String? @db.VarChar(255)
 
   workspace TaskWorkspace @relation(fields: [workspace_id], references: [id], onDelete: Restrict, onUpdate: Cascade)
   task      Task?
@@ -222,6 +224,8 @@ model Task {
   assignee_name            String?      @db.VarChar(255)
   due_at                   DateTime?    @db.Timestamptz(3)
   due_has_time             Boolean      @default(false)
+  overdue_reminded_at DateTime? @db.Timestamptz(3)
+  overdue_reminder_lease_until DateTime? @db.Timestamptz(3)
   completed_by_telegram_id BigInt?      @db.BigInt
   completed_at             DateTime?    @db.Timestamptz(3)
   card_chat_id             BigInt?      @db.BigInt
@@ -238,5 +242,6 @@ model Task {
   @@index([workspace_id, status, created_at])
   @@index([workspace_id, assignee_telegram_id, status])
   @@index([workspace_id, status, due_at])
+  @@index([status, overdue_reminded_at, due_at])
   @@map("tasks")
 }

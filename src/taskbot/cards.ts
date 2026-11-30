@@ -1,4 +1,3 @@
-import { InlineKeyboard } from "grammy";
 import { DEFAULT_TASK_TIMEZONE, formatDeadline } from "./dates";
 import { strings } from "./strings";
 import type { Task, TaskRequest } from "./types";
@@ -15,102 +14,127 @@ export function assigneeText(task: Task, limit = 255): string {
         "</a>"
     : escapeTaskText(strings.unassigned);
 }
+export function richButton(label: string, action: string, id: string, style = "link"): string {
+  return (
+    '<tg-button type="callback_data" style="' +
+    style +
+    '" data="task:' +
+    action +
+    ":" +
+    id +
+    '">' +
+    escapeTaskText(label) +
+    "</tg-button>"
+  );
+}
+export function richNotice(text: string): string {
+  return "<p>" + escapeTaskText(text).replace(/\n/g, "<br>") + "</p>";
+}
 export function renderTaskCard(task: Task, timezone = DEFAULT_TASK_TIMEZONE): string {
+  const terminal = task.status === "done" || task.status === "cancelled";
   return [
-    strings.statusIcons[task.status] + " #" + task.number + " <b>" + escapeTaskText(task.title) + "</b>",
-    "",
-    escapeTaskText(task.description),
-    "",
-    "<b>" + strings.priority + ":</b> " + strings.priorityNames[task.priority],
-    "<b>" + strings.status + ":</b> " + strings.statusNames[task.status],
-    "<b>" + strings.assignee + ":</b> " + assigneeText(task),
-    "<b>" + strings.due + ":</b> " + escapeTaskText(formatDeadline(task, timezone) ?? strings.noDeadline),
+    "<p><b>" +
+      strings.statusIcons[task.status] +
+      " #" +
+      task.number +
+      " " +
+      escapeTaskText(task.title) +
+      "</b><br>" +
+      escapeTaskText(task.description).replace(/\n/g, "<br>") +
+      "</p>",
+    "<p>" +
+      strings.statusNames[task.status] +
+      " · " +
+      strings.priority +
+      ": " +
+      strings.priorityNames[task.priority] +
+      "<br>" +
+      strings.assignee +
+      ": " +
+      assigneeText(task) +
+      " " +
+      richButton(
+        task.assignee_telegram_id === null ? strings.addField : strings.removeField,
+        task.assignee_telegram_id === null ? "claim" : "release",
+        task.id,
+      ) +
+      "<br>" +
+      strings.due +
+      ": " +
+      escapeTaskText(formatDeadline(task, timezone) ?? strings.noDeadline) +
+      " " +
+      richButton(strings.addField, "due", task.id) +
+      "</p>",
+    "<p>" +
+      richButton(terminal ? strings.reopen : strings.markDone, terminal ? "open" : "done", task.id) +
+      "　" +
+      richButton(strings.removeTask, "delete", task.id) +
+      "</p>",
   ].join("\n");
 }
-export function taskKeyboard(task: Task): InlineKeyboard {
-  const terminal = task.status === "done" || task.status === "cancelled";
-  const keyboard = new InlineKeyboard()
-    .text(terminal ? strings.reopen : strings.markDone, "task:" + (terminal ? "open" : "done") + ":" + task.id)
-    .text(strings.removeTask, "task:delete:" + task.id);
-  if (!terminal) {
-    keyboard.row();
-    if (task.status !== "in_progress") keyboard.text(strings.startTask, "task:in_progress:" + task.id);
-    if (task.status !== "blocked") keyboard.text(strings.blockTask, "task:blocked:" + task.id);
-    keyboard.text(strings.cancelTask, "task:cancelled:" + task.id);
-  }
-  return keyboard
-    .row()
-    .text(
-      task.assignee_telegram_id === null ? strings.claimTask : strings.releaseTask,
-      "task:" + (task.assignee_telegram_id === null ? "claim" : "release") + ":" + task.id,
-    )
-    .text(strings.setDue, "task:due:" + task.id);
+export function renderAcknowledgement(text: string, requestId: string, retry: boolean): string {
+  return richNotice(text) + (retry ? "<p>" + richButton(strings.retry, "retry", requestId) + "</p>" : "");
 }
-export function retryKeyboard(requestId: string): InlineKeyboard {
-  return new InlineKeyboard().text(strings.retry, "task:retry:" + requestId);
-}
-export function deletionKeyboard(token: string): InlineKeyboard {
-  return new InlineKeyboard()
-    .text(strings.confirmDelete, "task:delete_confirm:" + token)
-    .text(strings.keepTask, "task:delete_cancel:" + token);
+export function renderDeletionConfirmation(number: number, token: string): string {
+  return (
+    richNotice(strings.deleteQuestion(number)) +
+    "<p>" +
+    richButton(strings.confirmDelete, "delete_confirm", token, "danger") +
+    "　" +
+    richButton(strings.keepTask, "delete_cancel", token) +
+    "</p>"
+  );
 }
 export function renderRichTaskList(tasks: Task[], failed: TaskRequest[], timezone: string, title: string): string {
-  const headers = [
-    strings.taskNumber,
-    strings.taskTitle,
-    strings.status,
-    strings.priority,
-    strings.assignee,
-    strings.due,
-  ];
-  const rows = tasks.map(
-    (task) =>
-      '<tr><td><tg-button type="callback_data" style="link" data="task:show:' +
-      task.id +
-      '">#' +
-      task.number +
-      "</tg-button></td><td>" +
-      escapeTaskText([...task.title].slice(0, 80).join("")) +
-      "</td><td>" +
-      strings.statusIcons[task.status] +
-      " " +
-      strings.statusNames[task.status] +
-      "</td><td>" +
-      strings.priorityNames[task.priority] +
-      "</td><td>" +
-      assigneeText(task, 40) +
-      "</td><td>" +
-      escapeTaskText(formatDeadline(task, timezone) ?? strings.noDeadline) +
-      "</td></tr>",
-  );
-  const content = ["<h2>" + escapeTaskText(title) + "</h2>"];
-  if (tasks.length)
+  const content = ["<h3>" + escapeTaskText(title) + "</h3>"];
+  for (const task of tasks)
     content.push(
-      "<table bordered striped compact><tr>" +
-        headers.map((header) => "<th>" + escapeTaskText(header) + "</th>").join("") +
-        "</tr>" +
-        rows.join("") +
-        "</table>",
+      "<p>" +
+        richButton("#" + task.number + " " + [...task.title].slice(0, 80).join(""), "show", task.id) +
+        "<br>" +
+        strings.statusIcons[task.status] +
+        " " +
+        strings.statusNames[task.status] +
+        " · " +
+        strings.priorityNames[task.priority] +
+        "<br>" +
+        strings.assignee +
+        ": " +
+        assigneeText(task, 40) +
+        "<br>" +
+        strings.due +
+        ": " +
+        escapeTaskText(formatDeadline(task, timezone) ?? strings.noDeadline) +
+        "</p>",
     );
-  else content.push("<p>" + escapeTaskText(strings.noTasks) + "</p>");
+  if (!tasks.length) content.push(richNotice(strings.noTasks));
   if (failed.length)
     content.push(
       "<h3>" +
         escapeTaskText(strings.failedRequests) +
-        "</h3><ul>" +
+        "</h3>" +
         failed
           .map(
             (request) =>
-              "<li>" +
+              "<p>" +
               escapeTaskText([...request.request_text].slice(0, 60).join("")) +
-              ' <tg-button type="callback_data" data="task:retry:' +
-              request.id +
-              '">' +
-              escapeTaskText(strings.retry) +
-              "</tg-button></li>",
+              " " +
+              richButton(strings.retry, "retry", request.id) +
+              "</p>",
           )
-          .join("") +
-        "</ul>",
+          .join(""),
     );
   return content.join("\n");
+}
+
+export function renderOverdueReminder(task: Task): string {
+  return (
+    "<p>😢 " +
+    assigneeText(task) +
+    " " +
+    escapeTaskText(strings.overdueReminder(task.number, task.title)) +
+    "</p><p>" +
+    richButton(strings.showCard, "show", task.id) +
+    "</p>"
+  );
 }

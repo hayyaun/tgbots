@@ -23,6 +23,8 @@ export interface RequestInput {
   request_text: string;
   requested_at: Date;
   request_timezone: string;
+  initial_assignee_telegram_id?: bigint | null;
+  initial_assignee_name?: string | null;
 }
 export interface CardAddress {
   card_chat_id: bigint | null;
@@ -61,5 +63,8 @@ export interface TaskStore {
   card(id: string, address: CardAddress): Promise<Task>;
   transition(id: string, desired: TaskStatus, actorId: bigint, now: Date): Promise<{ task: Task; changed: boolean }>;
   tasks(workspaceId: string, filter: TaskListFilter): Promise<Task[]>;
+  overdue(now: Date, limit: number): Promise<Task[]>;
+  claimReminder(id: string, now: Date, until: Date): Promise<Task | null>;
+  finishReminder(id: string, lease: Date, now: Date): Promise<boolean>;
   failedRequests(workspaceId: string): Promise<TaskRequest[]>;
 }

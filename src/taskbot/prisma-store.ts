@@ -6,6 +6,13 @@ import type { Deadline, RequestState, TaskAssignee, TaskDraft, TaskRequest, Task
 const dueWhere = (now: Date): Prisma.TaskRequestWhereInput => ({
   OR: [{ state: "pending" }, { state: "processing", OR: [{ lease_until: null }, { lease_until: { lte: now } }] }],
 });
+const overdueWhere = (now: Date): Prisma.TaskWhereInput => ({
+  status: { in: ACTIVE_TASK_STATUSES },
+  due_at: { lt: now },
+  assignee_telegram_id: { not: null },
+  overdue_reminded_at: null,
+  OR: [{ overdue_reminder_lease_until: null }, { overdue_reminder_lease_until: { lte: now } }],
+});
 const uniqueConflict = (error: unknown) =>
   error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002";
 
@@ -13,7 +20,19 @@ export class PrismaTaskStore implements TaskStore {
   constructor(private readonly db: PrismaClient) {}
   async ready() {
     await this.db.taskWorkspace.findFirst({ select: { id: true, timezone: true, next_task_number: true } });
-    await this.db.task.findFirst({ select: { number: true, status: true, due_at: true, assignee_telegram_id: true } });
+    await this.db.taskRequest.findFirst({
+      select: { initial_assignee_telegram_id: true, initial_assignee_name: true },
+    });
+    await this.db.task.findFirst({
+      select: {
+        number: true,
+        status: true,
+        due_at: true,
+        assignee_telegram_id: true,
+        overdue_reminded_at: true,
+        overdue_reminder_lease_until: true,
+      },
+    });
   }
 
   async workspace(input: WorkspaceInput) {
@@ -164,7 +183,7 @@ export class PrismaTaskStore implements TaskStore {
       if (!owned.count) return null;
       const current = await tx.taskRequest.findUniqueOrThrow({
         where: { id: request.id },
-        select: { workspace_id: true },
+        select: { workspace_id: true, initial_assignee_telegram_id: true, initial_assignee_name: true },
       });
       const existing = await tx.task.findUnique({ where: { request_id: request.id } });
       if (existing) return existing;
@@ -179,6 +198,8 @@ export class PrismaTaskStore implements TaskStore {
           workspace_id: current.workspace_id,
           request_id: request.id,
           number: counter.next_task_number - 1,
+          assignee_telegram_id: current.initial_assignee_telegram_id,
+          assignee_name: current.initial_assignee_name,
         },
       });
     });
@@ -193,7 +214,10 @@ export class PrismaTaskStore implements TaskStore {
     return this.db.task.update({ where: { id }, data: assignee });
   }
   async deadline(id: string, deadline: Deadline) {
-    return this.db.task.update({ where: { id }, data: deadline });
+    return this.db.task.update({
+      where: { id },
+      data: { ...deadline, overdue_reminded_at: null, overdue_reminder_lease_until: null },
+    });
   }
   async transition(id: string, desired: TaskStatus, actorId: bigint, now: Date) {
     const result = await this.db.task.updateMany({
@@ -213,7 +237,14 @@ export class PrismaTaskStore implements TaskStore {
       // Cancel the durable request before deleting its draft, preventing any retry/recovery from resurrecting it.
       await tx.taskRequest.update({
         where: { id: task.request_id },
-        data: { state: "ignored", lease_until: null, error_code: "TASK_DELETED", request_text: "" },
+        data: {
+          state: "ignored",
+          lease_until: null,
+          error_code: "TASK_DELETED",
+          request_text: "",
+          initial_assignee_telegram_id: null,
+          initial_assignee_name: null,
+        },
       });
       const deleted = await tx.task.deleteMany({ where: { id, workspace_id: workspaceId } });
       if (!deleted.count) throw new Error("TASK_CHANGED");
@@ -233,6 +264,23 @@ export class PrismaTaskStore implements TaskStore {
       orderBy: { number: "desc" },
       take: 20,
     });
+  }
+  async overdue(now: Date, limit: number) {
+    return this.db.task.findMany({ where: overdueWhere(now), orderBy: { due_at: "asc" }, take: limit });
+  }
+  async claimReminder(id: string, now: Date, until: Date) {
+    const claimed = await this.db.task.updateMany({
+      where: { id, ...overdueWhere(now) },
+      data: { overdue_reminder_lease_until: until },
+    });
+    return claimed.count === 1 ? this.db.task.findUnique({ where: { id } }) : null;
+  }
+  async finishReminder(id: string, lease: Date, now: Date) {
+    const result = await this.db.task.updateMany({
+      where: { id, overdue_reminder_lease_until: lease, overdue_reminded_at: null },
+      data: { overdue_reminded_at: now, overdue_reminder_lease_until: null },
+    });
+    return result.count === 1;
   }
   async failedRequests(workspaceId: string) {
     return this.db.taskRequest.findMany({

@@ -219,7 +219,14 @@ describe("TaskouBot public Prisma persistence contracts (no database access)", (
     expect(await store.remove("task", "one")).toMatchObject({ id: "task" });
     expect(db.taskRequest.update).toHaveBeenCalledWith({
       where: { id: "request" },
-      data: { state: "ignored", lease_until: null, error_code: "TASK_DELETED", request_text: "" },
+      data: {
+        state: "ignored",
+        lease_until: null,
+        error_code: "TASK_DELETED",
+        request_text: "",
+        initial_assignee_telegram_id: null,
+        initial_assignee_name: null,
+      },
     });
     expect(db.task.deleteMany).toHaveBeenCalledWith({ where: { id: "task", workspace_id: "one" } });
     expect(db.taskRequest.update.mock.invocationCallOrder[0]).toBeLessThan(
@@ -247,6 +254,54 @@ describe("TaskouBot public Prisma persistence contracts (no database access)", (
       },
       orderBy: { number: "desc" },
       take: 20,
+    });
+  });
+});
+
+describe("TaskouBot durable reminder claims", () => {
+  it("does not read or send a reminder after losing its atomic claim", async () => {
+    const { db, store } = database();
+    db.task.updateMany.mockResolvedValue({ count: 0 });
+    expect(await store.claimReminder("task", new Date(), new Date())).toBeNull();
+    expect(db.task.findUnique).not.toHaveBeenCalled();
+  });
+  it("requires an overdue active assigned task and an expired or absent lease", async () => {
+    const { db, store } = database();
+    const now = new Date();
+    const until = new Date(now.getTime() + 120000);
+    db.task.updateMany.mockResolvedValue({ count: 1 });
+    db.task.findUnique.mockResolvedValue({ id: "task" });
+    await store.claimReminder("task", now, until);
+    expect(db.task.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: "task",
+        status: { in: ["todo", "in_progress", "blocked"] },
+        due_at: { lt: now },
+        assignee_telegram_id: { not: null },
+        overdue_reminded_at: null,
+        OR: [{ overdue_reminder_lease_until: null }, { overdue_reminder_lease_until: { lte: now } }],
+      },
+      data: { overdue_reminder_lease_until: until },
+    });
+  });
+  it("rejects a stale reminder receipt after deadline reset or lease replacement", async () => {
+    const { db, store } = database();
+    const lease = new Date();
+    const now = new Date();
+    db.task.updateMany.mockResolvedValue({ count: 0 });
+    expect(await store.finishReminder("task", lease, now)).toBe(false);
+    expect(db.task.updateMany).toHaveBeenCalledWith({
+      where: { id: "task", overdue_reminder_lease_until: lease, overdue_reminded_at: null },
+      data: { overdue_reminded_at: now, overdue_reminder_lease_until: null },
+    });
+  });
+  it("clears reminder eligibility metadata only when changing a deadline", async () => {
+    const { db, store } = database();
+    const due = { due_at: new Date(), due_has_time: true };
+    await store.deadline("task", due);
+    expect(db.task.update).toHaveBeenCalledWith({
+      where: { id: "task" },
+      data: { ...due, overdue_reminded_at: null, overdue_reminder_lease_until: null },
     });
   });
 });
