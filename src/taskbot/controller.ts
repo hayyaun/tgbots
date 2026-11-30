@@ -1,9 +1,13 @@
-import { type Bot, type Context, InlineKeyboard } from "grammy";
-import { escapeTaskText } from "./cards";
-import { extractTaskInput, MAX_TASK_INPUT_LENGTH, parseTaskAction } from "./input";
+import { type Bot, type Context } from "grammy";
+import type { User } from "grammy/types";
+import { deletionKeyboard, renderRichTaskList } from "./cards";
+import { DeleteConfirmations } from "./confirmations";
+import { parseDeadlineCommand, validTimezone } from "./dates";
+import { extractTaskInput, MAX_TASK_INPUT_LENGTH, parseTaskAction, parseTaskNumber } from "./input";
 import type { TaskService, TaskWorker } from "./service";
 import { strings } from "./strings";
-import type { WorkspaceInput } from "./store";
+import type { TaskListFilter, WorkspaceInput } from "./store";
+import { TASK_STATUSES, type TaskAssignee, type TaskStatus } from "./types";
 
 function group(ctx: Context): WorkspaceInput | null {
   const chat = ctx.chat;
@@ -17,26 +21,90 @@ function group(ctx: Context): WorkspaceInput | null {
 async function reply(ctx: Context, text: string) {
   await ctx.reply(text, { message_thread_id: ctx.msg?.message_thread_id }).catch(() => {});
 }
+async function administrator(bot: Bot, ctx: Context): Promise<boolean> {
+  if (ctx.msg?.sender_chat?.id === ctx.chat?.id) return true;
+  return (await bot.api.getChatAdministrators(ctx.chat!.id)).some((member) => member.user.id === ctx.from?.id);
+}
+function actor(ctx: Context): bigint {
+  return BigInt(ctx.msg?.sender_chat?.id ?? ctx.from!.id);
+}
+function userAssignee(user: User): TaskAssignee | null {
+  if (user.is_bot || !Number.isSafeInteger(user.id) || user.id <= 0) return null;
+  return {
+    assignee_telegram_id: BigInt(user.id),
+    assignee_name: [...[user.first_name, user.last_name].filter(Boolean).join(" ")].slice(0, 255).join(""),
+  };
+}
+function selectAssignee(ctx: Context, rest: string): TaskAssignee | null {
+  const message = ctx.msg;
+  if (!message) return null;
+  const mentions = (message.entities ?? message.caption_entities ?? []).filter(
+    (entity) => entity.type === "text_mention",
+  );
+  if (mentions.length > 1) return null;
+  if (mentions.length === 1) return userAssignee(mentions[0].user);
+  const reference = message.reply_to_message;
+  if (["me", "من", "خودم"].includes(rest.toLowerCase()))
+    return !message.sender_chat && ctx.from ? userAssignee(ctx.from) : null;
+  if (rest) {
+    const candidates = [ctx.from, reference?.from].filter((user): user is User => !!user && !user.is_bot);
+    const user = candidates.find(
+      (candidate) => candidate.username && "@" + candidate.username.toLowerCase() === rest.toLowerCase(),
+    );
+    return user ? userAssignee(user) : null;
+  }
+  if (reference) return reference.from && !reference.sender_chat ? userAssignee(reference.from) : null;
+  return !message.sender_chat && ctx.from ? userAssignee(ctx.from) : null;
+}
+const statusAliases: Record<string, TaskStatus> = {
+  todo: "todo",
+  open: "todo",
+  باز: "todo",
+  "انجام نشده": "todo",
+  in_progress: "in_progress",
+  شروع: "in_progress",
+  "در حال انجام": "in_progress",
+  blocked: "blocked",
+  گیر: "blocked",
+  "گیر کرده": "blocked",
+  done: "done",
+  انجام: "done",
+  "انجام شده": "done",
+  cancelled: "cancelled",
+  لغو: "cancelled",
+  "لغو شده": "cancelled",
+};
 
 export function setupTaskHandlers(bot: Bot, service: TaskService, worker: TaskWorker) {
   const store = service.store;
-  const help = (ctx: Context) => reply(ctx, strings.help(bot.botInfo.username ?? "TaskouBot"));
-  bot.command(["start", "help"], help);
+  const confirmations = new DeleteConfirmations();
+  bot.command(["start", "help"], (ctx) => reply(ctx, strings.help(bot.botInfo.username ?? "TaskouBot")));
 
   bot.command("settaskstopic", async (ctx) => {
     const info = group(ctx);
     if (!info) return reply(ctx, strings.groupOnly);
     if (!info.is_forum || !ctx.msg?.message_thread_id) return reply(ctx, strings.setupTopicOnly);
     try {
-      const anonymousAdmin = ctx.msg?.sender_chat?.id === ctx.chat.id;
-      const admins = anonymousAdmin ? [] : await bot.api.getChatAdministrators(ctx.chat.id);
-      if (!anonymousAdmin && !admins.some((member) => member.user.id === ctx.from?.id)) {
-        return reply(ctx, strings.setupAdminOnly);
-      }
+      if (!(await administrator(bot, ctx))) return reply(ctx, strings.setupAdminOnly);
       const workspace = await store.workspace(info);
-      await store.linkTopic(workspace.id, ctx.msg?.message_thread_id);
+      await store.linkTopic(workspace.id, ctx.msg.message_thread_id);
       await reply(ctx, strings.topicLinked);
       void worker.kick();
+    } catch {
+      await reply(ctx, strings.setupFailed);
+    }
+  });
+  bot.command("timezone", async (ctx) => {
+    const info = group(ctx);
+    if (!info) return reply(ctx, strings.groupOnly);
+    try {
+      const workspace = await store.workspace(info);
+      const timezone = ctx.match.trim();
+      if (!timezone) return reply(ctx, strings.timezoneCurrent(workspace.timezone));
+      if (!(await administrator(bot, ctx))) return reply(ctx, strings.setupAdminOnly);
+      if (!validTimezone(timezone)) return reply(ctx, strings.timezoneHelp);
+      await store.setTimezone(workspace.id, timezone);
+      await reply(ctx, strings.timezoneUpdated(timezone));
     } catch {
       await reply(ctx, strings.setupFailed);
     }
@@ -47,32 +115,71 @@ export function setupTaskHandlers(bot: Bot, service: TaskService, worker: TaskWo
     if (!info) return reply(ctx, strings.groupOnly);
     try {
       const workspace = await store.workspace(info);
-      const completed = ctx.match.trim().toLowerCase() === "done";
-      const tasks = await store.tasks(workspace.id, completed);
+      const filter: TaskListFilter = {};
+      for (const token of ctx.match.trim().toLowerCase().split(/\s+/).filter(Boolean)) {
+        if (token === "mine") {
+          if (ctx.msg?.sender_chat || ctx.from?.is_bot) return reply(ctx, strings.invalidAssignee);
+          filter.assigneeId = BigInt(ctx.from!.id);
+        } else if (token === "overdue") filter.overdueAt = new Date();
+        else if (token === "all") filter.all = true;
+        else if (TASK_STATUSES.includes(token as TaskStatus)) filter.status = token as TaskStatus;
+        else return reply(ctx, strings.tasksHelp);
+      }
+      const tasks = await store.tasks(workspace.id, filter);
       const failed = await store.failedRequests(workspace.id);
-      const keyboard = new InlineKeyboard();
-      const lines = [completed ? strings.completedTasks : strings.openTasks];
-      for (const task of tasks) {
-        lines.push((task.completed ? "✅ " : "☐ ") + escapeTaskText(task.title.slice(0, 100)));
-        if (keyboard.inline_keyboard[0].length) keyboard.row();
-        keyboard.text(strings.showCard + ": " + task.title.slice(0, 35), "task:show:" + task.id);
-      }
-      if (!tasks.length) lines.push(strings.noTasks);
-      if (failed.length) {
-        lines.push("", strings.failedRequests);
-        for (const request of failed) {
-          lines.push("• " + escapeTaskText(request.request_text.slice(0, 80)));
-          if (keyboard.inline_keyboard[0].length) keyboard.row();
-          keyboard.text(strings.retry + ": " + request.request_text.slice(0, 35), "task:retry:" + request.id);
-        }
-      }
-      await ctx.reply(lines.join("\n"), {
-        message_thread_id: ctx.msg?.message_thread_id,
-        parse_mode: "HTML",
-        reply_markup: keyboard,
-      });
+      const title =
+        filter.status === "done" ? strings.completedTasks : !ctx.match.trim() ? strings.openTasks : strings.listTitle;
+      await bot.api.sendRichMessage(
+        ctx.chat.id,
+        { html: renderRichTaskList(tasks, failed, workspace.timezone, title), is_rtl: true },
+        { message_thread_id: ctx.msg?.message_thread_id },
+      );
     } catch {
       await reply(ctx, strings.unavailable);
+    }
+  });
+
+  bot.command(["assign", "unassign", "due", "status"], async (ctx) => {
+    const info = group(ctx);
+    if (!info) return reply(ctx, strings.groupOnly);
+    const command = ctx.message?.text?.split(/[ @]/)[0].slice(1);
+    const parsed = parseTaskNumber(ctx.match);
+    if (!parsed)
+      return reply(
+        ctx,
+        command === "assign" || command === "unassign"
+          ? strings.assignHelp
+          : command === "status"
+            ? strings.statusHelp
+            : strings.invalidNumber,
+      );
+    try {
+      const workspace = await store.workspace(info);
+      const task = await store.taskByNumber(workspace.id, parsed.number);
+      if (!task) return reply(ctx, strings.unavailable);
+      if (command === "assign") {
+        const assignee = selectAssignee(ctx, parsed.rest);
+        if (!assignee) return reply(ctx, strings.invalidAssignee);
+        await service.assign(task.id, workspace, assignee);
+      } else if (command === "unassign") {
+        if (parsed.rest) return reply(ctx, strings.assignHelp);
+        await service.assign(task.id, workspace, { assignee_telegram_id: null, assignee_name: null });
+      } else if (command === "due") {
+        if (!parsed.rest) return reply(ctx, strings.dueHelp(task.number));
+        let deadline;
+        try {
+          deadline = parseDeadlineCommand(parsed.rest, workspace.timezone);
+        } catch {
+          return reply(ctx, strings.invalidDue);
+        }
+        await service.setDeadline(task.id, workspace, deadline);
+      } else {
+        const status = statusAliases[parsed.rest.toLowerCase()];
+        if (!status) return reply(ctx, strings.statusHelp);
+        await service.setStatus(task.id, workspace, status, actor(ctx));
+      }
+    } catch {
+      await reply(ctx, strings.updateFailed);
     }
   });
 
@@ -81,7 +188,6 @@ export function setupTaskHandlers(bot: Bot, service: TaskService, worker: TaskWo
     if (!info) return reply(ctx, strings.groupOnly);
     const message = ctx.msg;
     if (!message || ("is_automatic_forward" in message && message.is_automatic_forward)) return;
-    // Anonymous group admins have a sender_chat identity; never invent a user ID.
     if (ctx.from?.is_bot && !message.sender_chat) return;
     const actorId = message.sender_chat?.id ?? ctx.from?.id;
     if (!actorId) return;
@@ -98,6 +204,8 @@ export function setupTaskHandlers(bot: Bot, service: TaskService, worker: TaskWo
         source_thread_id: message.message_thread_id ?? null,
         requested_by_telegram_id: BigInt(actorId),
         request_text: input,
+        requested_at: new Date(message.date * 1000),
+        request_timezone: workspace.timezone,
       });
       if (result.created) await service.status(result.request);
       void worker.kick();
@@ -105,9 +213,24 @@ export function setupTaskHandlers(bot: Bot, service: TaskService, worker: TaskWo
       await reply(ctx, strings.failed);
     }
   };
-  bot.command("task", create);
+  bot.command("task", async (ctx) => {
+    const parsed = parseTaskNumber(ctx.match);
+    if (parsed && !parsed.rest) {
+      const info = group(ctx);
+      if (!info) return reply(ctx, strings.groupOnly);
+      try {
+        const workspace = await store.workspace(info);
+        const task = await store.taskByNumber(workspace.id, parsed.number);
+        if (!task) return reply(ctx, strings.unavailable);
+        await service.show(task.id, workspace);
+      } catch {
+        await reply(ctx, strings.updateFailed);
+      }
+      return;
+    }
+    return create(ctx);
+  });
 
-  // Acknowledge before waiting for a task lock or database request.
   bot.on("callback_query:data", async (ctx) => {
     void ctx.answerCallbackQuery().catch(() => {});
     const info = group(ctx);
@@ -115,6 +238,26 @@ export function setupTaskHandlers(bot: Bot, service: TaskService, worker: TaskWo
     if (!info || !action) return;
     try {
       const workspace = await store.workspace(info);
+      if (action.action === "delete_confirm" || action.action === "delete_cancel") {
+        const confirmation = confirmations.consume(action.id, workspace.id, ctx.from.id);
+        if (confirmation.result !== "ok")
+          return reply(ctx, confirmation.result === "foreign" ? strings.deletionOwnerOnly : strings.deletionExpired);
+        if (action.action === "delete_cancel")
+          await bot.api
+            .editMessageText(workspace.telegram_chat_id.toString(), confirmation.messageId, strings.deletionCancelled, {
+              reply_markup: { inline_keyboard: [] },
+            })
+            .catch(() => {});
+        else {
+          await service.remove(confirmation.taskId, workspace);
+          await bot.api
+            .editMessageText(workspace.telegram_chat_id.toString(), confirmation.messageId, strings.deleted, {
+              reply_markup: { inline_keyboard: [] },
+            })
+            .catch(() => {});
+        }
+        return;
+      }
       if (action.action === "retry") {
         const request = await store.request(action.id);
         if (!request || request.workspace_id !== workspace.id) return reply(ctx, strings.unavailable);
@@ -124,11 +267,35 @@ export function setupTaskHandlers(bot: Bot, service: TaskService, worker: TaskWo
         }
         return;
       }
-      const task =
-        action.action === "show"
-          ? await service.show(action.id, workspace)
-          : await service.setCompleted(action.id, workspace, action.action === "done", BigInt(ctx.from.id));
-      if (!task) await reply(ctx, strings.unavailable);
+      const task = await store.task(action.id);
+      if (!task || task.workspace_id !== workspace.id) return reply(ctx, strings.unavailable);
+      if (action.action === "delete") {
+        const token = confirmations.issue(task.id, workspace.id, ctx.from.id);
+        const sent = await ctx.reply(strings.deleteQuestion(task.number), {
+          message_thread_id: ctx.msg?.message_thread_id,
+          reply_markup: deletionKeyboard(token),
+        });
+        confirmations.bind(token, sent.message_id);
+        return;
+      }
+      if (action.action === "due") return reply(ctx, strings.dueHelp(task.number));
+      if (action.action === "show") {
+        await service.show(task.id, workspace);
+        return;
+      }
+      if (action.action === "claim") {
+        const assignee = userAssignee(ctx.from);
+        if (!assignee) return reply(ctx, strings.invalidAssignee);
+        if (!(await service.assign(task.id, workspace, assignee, true))) await reply(ctx, strings.alreadyAssigned);
+        return;
+      }
+      if (action.action === "release") {
+        await service.assign(task.id, workspace, { assignee_telegram_id: null, assignee_name: null });
+        return;
+      }
+      const status = action.action === "open" ? "todo" : action.action;
+      if (TASK_STATUSES.includes(status as TaskStatus))
+        await service.setStatus(task.id, workspace, status as TaskStatus, BigInt(ctx.from.id));
     } catch {
       await reply(ctx, strings.updateFailed);
     }
@@ -138,11 +305,8 @@ export function setupTaskHandlers(bot: Bot, service: TaskService, worker: TaskWo
     const info = group(ctx);
     if (!info) return;
     const status = ctx.myChatMember.new_chat_member.status;
-    if (status === "member" || status === "administrator") {
-      await store.workspace(info).catch(() => {});
-    }
+    if (status === "member" || status === "administrator") await store.workspace(info).catch(() => {});
   });
-
   bot.on("message", async (ctx) => {
     const message = ctx.message;
     const info = group(ctx);

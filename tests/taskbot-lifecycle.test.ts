@@ -70,7 +70,7 @@ describe("TaskouBot startup and supported lifecycle", () => {
         },
       });
       const registration = boundary.calls.find((call) => call.method === "setMyCommands")!;
-      expect(registration.payload.commands).toHaveLength(5);
+      expect(registration.payload.commands).toHaveLength(10);
       for (const command of registration.payload.commands as { description: string }[])
         expect(command.description).toMatch(/[آ-ی]/);
       expect(boundary.calls.filter((c) => c.method === "getMe")).toHaveLength(1);

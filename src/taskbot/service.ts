@@ -3,9 +3,13 @@ import { ResourceLocks } from "./locks";
 import type { TaskStore } from "./store";
 import { strings } from "./strings";
 import { TaskDeliveryError, type TaskTelegram } from "./telegram";
-import type { Task, TaskAnalysis, TaskRequest, Workspace } from "./types";
+import type { Deadline, Task, TaskAnalysis, TaskAssignee, TaskRequest, TaskStatus, Workspace } from "./types";
 
-export type TaskAnalyzer = (input: string, signal?: AbortSignal) => Promise<TaskAnalysis>;
+export type TaskAnalyzer = (
+  input: string,
+  signal?: AbortSignal,
+  context?: { requestedAt: Date; timezone: string },
+) => Promise<TaskAnalysis>;
 export type TaskLog = (code: string, metadata: { requestId?: string; taskId?: string }) => void;
 const LEASE_MS = 120_000;
 
@@ -30,12 +34,18 @@ export class TaskService {
         if (!workspace || workspace.telegram_chat_id !== fresh.source_chat_id) return;
         let text = fresh.state === "pending" ? pendingText : strings.creating;
         const retry = fresh.state === "pending" || fresh.state === "processing" || fresh.state === "failed";
-        if (fresh.state === "ignored") text = strings.ignored;
+        if (fresh.state === "ignored")
+          text =
+            fresh.error_code === "TASK_DELETED"
+              ? strings.deleted
+              : fresh.error_code === "DUE_CLARIFICATION"
+                ? strings.unclearDue
+                : strings.ignored;
         if (fresh.state === "completed" || fresh.state === "failed") {
           const task = await this.store.taskByRequest(fresh.id);
           text =
             fresh.state === "completed" && task
-              ? strings.created(task.title)
+              ? strings.created(task.title, task.number)
               : task
                 ? strings.deliveryFailed
                 : strings.failed;
@@ -74,7 +84,7 @@ export class TaskService {
     if (!forceNew && task.card_chat_id === workspace.telegram_chat_id && task.card_message_id !== null) {
       if (!changed) return task;
       try {
-        await this.telegram.editCard(task);
+        await this.telegram.editCard(task, workspace);
         return task;
       } catch {
         // Clear the address so a repeated explicit action can restore a failed card.
@@ -101,7 +111,10 @@ export class TaskService {
       task = await this.store.taskByRequest(request.id);
       if (signal?.aborted) throw new Error("stopped");
       if (!task) {
-        const analysis = await this.analyze(request.request_text, signal);
+        const analysis = await this.analyze(request.request_text, signal, {
+          requestedAt: request.requested_at,
+          timezone: request.request_timezone,
+        });
         if (signal?.aborted) throw new Error("stopped");
         if (analysis.kind === "not_task") {
           if (await this.store.finish(request.id, lease, "ignored")) await this.status(request);
@@ -127,6 +140,10 @@ export class TaskService {
         await this.store.finish(request.id, lease, "pending").catch(() => {});
         return;
       }
+      if (error instanceof TaskAnalysisError && error.code === "DUE_CLARIFICATION") {
+        if (await this.store.finish(request.id, lease, "ignored", error.code)) await this.status(request);
+        return;
+      }
       if (error instanceof TaskDeliveryError && error.code === "TOPIC_BUSY") {
         await this.store.finish(request.id, lease, "pending");
         return;
@@ -141,15 +158,66 @@ export class TaskService {
   }
 
   async setCompleted(id: string, workspace: Workspace, desired: boolean, actorId: bigint) {
+    return this.setStatus(id, workspace, desired ? "done" : "todo", actorId);
+  }
+  async setStatus(id: string, workspace: Workspace, desired: TaskStatus, actorId: bigint) {
     return this.taskLocks.run(id, async () => {
       const previous = await this.store.task(id);
       if (!previous || previous.workspace_id !== workspace.id) return null;
-      const result = await this.store.complete(id, desired, actorId, new Date());
+      const result = await this.store.transition(id, desired, actorId, new Date());
       await this.publishUnlocked(result.task, workspace, result.changed);
       return result.task;
     });
   }
-
+  async assign(id: string, workspace: Workspace, assignee: TaskAssignee, claimOnly = false) {
+    if (
+      (assignee.assignee_telegram_id === null) !== (assignee.assignee_name === null) ||
+      (assignee.assignee_telegram_id !== null && assignee.assignee_telegram_id <= BigInt(0)) ||
+      (assignee.assignee_name !== null && (!assignee.assignee_name.trim() || [...assignee.assignee_name].length > 255))
+    )
+      throw new Error("INVALID_ASSIGNEE");
+    return this.taskLocks.run(id, async () => {
+      const previous = await this.store.task(id);
+      if (!previous || previous.workspace_id !== workspace.id) return null;
+      if (
+        claimOnly &&
+        previous.assignee_telegram_id !== null &&
+        previous.assignee_telegram_id !== assignee.assignee_telegram_id
+      )
+        return null;
+      const changed =
+        previous.assignee_telegram_id !== assignee.assignee_telegram_id ||
+        previous.assignee_name !== assignee.assignee_name;
+      const task = changed ? await this.store.assign(id, assignee) : previous;
+      await this.publishUnlocked(task, workspace, changed);
+      return task;
+    });
+  }
+  async setDeadline(id: string, workspace: Workspace, deadline: Deadline) {
+    if ((deadline.due_has_time && !deadline.due_at) || (deadline.due_at && !Number.isFinite(deadline.due_at.getTime())))
+      throw new Error("INVALID_DEADLINE");
+    return this.taskLocks.run(id, async () => {
+      const previous = await this.store.task(id);
+      if (!previous || previous.workspace_id !== workspace.id) return null;
+      const changed =
+        previous.due_at?.getTime() !== deadline.due_at?.getTime() || previous.due_has_time !== deadline.due_has_time;
+      const task = changed ? await this.store.deadline(id, deadline) : previous;
+      await this.publishUnlocked(task, workspace, changed);
+      return task;
+    });
+  }
+  async remove(id: string, workspace: Workspace) {
+    return this.taskLocks.run(id, async () => {
+      const task = await this.store.remove(id, workspace.id);
+      if (!task) return null;
+      await this.telegram.removeCard(task).catch(() => {
+        this.log("TASK_CARD_REMOVAL_FAILED", { taskId: id });
+      });
+      const request = await this.store.request(task.request_id);
+      if (request) await this.status(request);
+      return task;
+    });
+  }
   async show(id: string, workspace: Workspace) {
     return this.taskLocks.run(id, async () => {
       const task = await this.store.task(id);

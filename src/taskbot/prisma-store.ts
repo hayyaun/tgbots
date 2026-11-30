@@ -1,6 +1,7 @@
+import { ACTIVE_TASK_STATUSES } from "./types";
 import { Prisma, type PrismaClient } from "@prisma/client";
-import type { CardAddress, RequestInput, TaskStore, WorkspaceInput } from "./store";
-import type { RequestState, TaskDraft, TaskRequest } from "./types";
+import type { CardAddress, RequestInput, TaskListFilter, TaskStore, WorkspaceInput } from "./store";
+import type { Deadline, RequestState, TaskAssignee, TaskDraft, TaskRequest, TaskStatus } from "./types";
 
 const dueWhere = (now: Date): Prisma.TaskRequestWhereInput => ({
   OR: [{ state: "pending" }, { state: "processing", OR: [{ lease_until: null }, { lease_until: { lte: now } }] }],
@@ -11,7 +12,8 @@ const uniqueConflict = (error: unknown) =>
 export class PrismaTaskStore implements TaskStore {
   constructor(private readonly db: PrismaClient) {}
   async ready() {
-    await this.db.taskWorkspace.findFirst({ select: { id: true } });
+    await this.db.taskWorkspace.findFirst({ select: { id: true, timezone: true, next_task_number: true } });
+    await this.db.task.findFirst({ select: { number: true, status: true, due_at: true, assignee_telegram_id: true } });
   }
 
   async workspace(input: WorkspaceInput) {
@@ -20,6 +22,9 @@ export class PrismaTaskStore implements TaskStore {
       create: input,
       update: { title: input.title, is_forum: input.is_forum },
     });
+  }
+  async setTimezone(id: string, timezone: string) {
+    return this.db.taskWorkspace.update({ where: { id }, data: { timezone } });
   }
   async workspaceById(id: string) {
     return this.db.taskWorkspace.findUnique({ where: { id } });
@@ -42,7 +47,18 @@ export class PrismaTaskStore implements TaskStore {
             const newer = await tx.taskWorkspace.findUnique({ where: { telegram_chat_id: input.telegram_chat_id } });
             if (newer && newer.id !== old.id) {
               await tx.taskRequest.updateMany({ where: { workspace_id: newer.id }, data: { workspace_id: old.id } });
-              await tx.task.updateMany({ where: { workspace_id: newer.id }, data: { workspace_id: old.id } });
+              const moving = await tx.task.findMany({ where: { workspace_id: newer.id }, orderBy: { number: "asc" } });
+              for (const task of moving) {
+                const counter = await tx.taskWorkspace.update({
+                  where: { id: old.id },
+                  data: { next_task_number: { increment: 1 } },
+                  select: { next_task_number: true },
+                });
+                await tx.task.update({
+                  where: { id: task.id },
+                  data: { workspace_id: old.id, number: counter.next_task_number - 1 },
+                });
+              }
               await tx.taskWorkspace.delete({ where: { id: newer.id } });
             }
             return tx.taskWorkspace.update({
@@ -150,31 +166,71 @@ export class PrismaTaskStore implements TaskStore {
         where: { id: request.id },
         select: { workspace_id: true },
       });
-      return tx.task.upsert({
-        where: { request_id: request.id },
-        create: { ...draft, workspace_id: current.workspace_id, request_id: request.id },
-        update: {},
+      const existing = await tx.task.findUnique({ where: { request_id: request.id } });
+      if (existing) return existing;
+      const counter = await tx.taskWorkspace.update({
+        where: { id: current.workspace_id },
+        data: { next_task_number: { increment: 1 } },
+        select: { next_task_number: true },
+      });
+      return tx.task.create({
+        data: {
+          ...draft,
+          workspace_id: current.workspace_id,
+          request_id: request.id,
+          number: counter.next_task_number - 1,
+        },
       });
     });
   }
   async card(id: string, address: CardAddress) {
     return this.db.task.update({ where: { id }, data: address });
   }
-  async complete(id: string, desired: boolean, actorId: bigint, now: Date) {
+  async taskByNumber(workspaceId: string, number: number) {
+    return this.db.task.findUnique({ where: { workspace_id_number: { workspace_id: workspaceId, number } } });
+  }
+  async assign(id: string, assignee: TaskAssignee) {
+    return this.db.task.update({ where: { id }, data: assignee });
+  }
+  async deadline(id: string, deadline: Deadline) {
+    return this.db.task.update({ where: { id }, data: deadline });
+  }
+  async transition(id: string, desired: TaskStatus, actorId: bigint, now: Date) {
     const result = await this.db.task.updateMany({
-      where: { id, completed: !desired },
+      where: { id, status: { not: desired } },
       data: {
-        completed: desired,
-        completed_by_telegram_id: desired ? actorId : null,
-        completed_at: desired ? now : null,
+        status: desired,
+        completed_by_telegram_id: desired === "done" ? actorId : null,
+        completed_at: desired === "done" ? now : null,
       },
     });
     return { task: await this.db.task.findUniqueOrThrow({ where: { id } }), changed: result.count === 1 };
   }
-  async tasks(workspaceId: string, completed: boolean) {
+  async remove(id: string, workspaceId: string) {
+    return this.db.$transaction(async (tx) => {
+      const task = await tx.task.findUnique({ where: { id } });
+      if (!task || task.workspace_id !== workspaceId) return null;
+      // Cancel the durable request before deleting its draft, preventing any retry/recovery from resurrecting it.
+      await tx.taskRequest.update({
+        where: { id: task.request_id },
+        data: { state: "ignored", lease_until: null, error_code: "TASK_DELETED", request_text: "" },
+      });
+      const deleted = await tx.task.deleteMany({ where: { id, workspace_id: workspaceId } });
+      if (!deleted.count) throw new Error("TASK_CHANGED");
+      return task;
+    });
+  }
+  async tasks(workspaceId: string, filter: TaskListFilter) {
     return this.db.task.findMany({
-      where: { workspace_id: workspaceId, completed },
-      orderBy: { created_at: "desc" },
+      where: {
+        workspace_id: workspaceId,
+        ...(filter.status ? { status: filter.status } : filter.all ? {} : { status: { in: ACTIVE_TASK_STATUSES } }),
+        ...(filter.assigneeId !== undefined ? { assignee_telegram_id: filter.assigneeId } : {}),
+        ...(filter.overdueAt
+          ? { due_at: { lt: filter.overdueAt }, AND: { status: { in: ACTIVE_TASK_STATUSES } } }
+          : {}),
+      },
+      orderBy: { number: "desc" },
       take: 20,
     });
   }

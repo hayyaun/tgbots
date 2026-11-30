@@ -14,7 +14,8 @@ export interface TaskTelegram {
   acknowledge(request: TaskRequest, text: string, retry: boolean): Promise<number>;
   createTopic(workspace: Workspace): Promise<number>;
   sendCard(workspace: Workspace, task: Task, threadId: number | null): Promise<number>;
-  editCard(task: Task): Promise<void>;
+  editCard(task: Task, workspace: Workspace): Promise<void>;
+  removeCard(task: Task): Promise<void>;
 }
 
 export class BotTaskTelegram implements TaskTelegram {
@@ -43,18 +44,38 @@ export class BotTaskTelegram implements TaskTelegram {
     return topic.message_thread_id;
   }
   async sendCard(workspace: Workspace, task: Task, threadId: number | null) {
-    const sent = await this.bot.api.sendMessage(workspace.telegram_chat_id.toString(), renderTaskCard(task), {
-      message_thread_id: threadId ?? undefined,
-      parse_mode: "HTML",
-      reply_markup: taskKeyboard(task),
-    });
+    const sent = await this.bot.api.sendMessage(
+      workspace.telegram_chat_id.toString(),
+      renderTaskCard(task, workspace.timezone),
+      {
+        message_thread_id: threadId ?? undefined,
+        parse_mode: "HTML",
+        reply_markup: taskKeyboard(task),
+      },
+    );
     return sent.message_id;
   }
-  async editCard(task: Task) {
+  async editCard(task: Task, workspace: Workspace) {
     if (task.card_chat_id === null || task.card_message_id === null) throw new TaskDeliveryError("DELIVERY_FAILED");
-    await this.bot.api.editMessageText(task.card_chat_id.toString(), task.card_message_id, renderTaskCard(task), {
-      parse_mode: "HTML",
-      reply_markup: taskKeyboard(task),
-    });
+    await this.bot.api.editMessageText(
+      task.card_chat_id.toString(),
+      task.card_message_id,
+      renderTaskCard(task, workspace.timezone),
+      {
+        parse_mode: "HTML",
+        reply_markup: taskKeyboard(task),
+      },
+    );
+  }
+  async removeCard(task: Task) {
+    if (task.card_chat_id === null || task.card_message_id === null) return;
+    try {
+      await this.bot.api.deleteMessage(task.card_chat_id.toString(), task.card_message_id);
+    } catch {
+      // Owner-approved behavior when Telegram cannot remove an old/inaccessible card.
+      await this.bot.api.editMessageText(task.card_chat_id.toString(), task.card_message_id, strings.deleted, {
+        reply_markup: new InlineKeyboard(),
+      });
+    }
   }
 }

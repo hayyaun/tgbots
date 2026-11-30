@@ -1,6 +1,16 @@
+import { ACTIVE_TASK_STATUSES } from "../../src/taskbot/types";
 import { randomUUID } from "node:crypto";
-import type { CardAddress, RequestInput, TaskStore, WorkspaceInput } from "../../src/taskbot/store";
-import type { RequestState, Task, TaskDraft, TaskRequest, Workspace } from "../../src/taskbot/types";
+import type { CardAddress, RequestInput, TaskListFilter, TaskStore, WorkspaceInput } from "../../src/taskbot/store";
+import type {
+  Deadline,
+  RequestState,
+  Task,
+  TaskAssignee,
+  TaskDraft,
+  TaskRequest,
+  TaskStatus,
+  Workspace,
+} from "../../src/taskbot/types";
 
 // External persistence boundary only. Handlers, queue, domain service and Telegram adapter stay real.
 export class MemoryTaskStore implements TaskStore {
@@ -10,9 +20,21 @@ export class MemoryTaskStore implements TaskStore {
   async ready() {}
   async workspace(input: WorkspaceInput) {
     const existing = [...this.workspaces.values()].find((w) => w.telegram_chat_id === input.telegram_chat_id);
-    const row = existing ?? { id: randomUUID(), tasks_thread_id: null, topic_lease_until: null, ...input };
+    const row = existing ?? {
+      id: randomUUID(),
+      tasks_thread_id: null,
+      topic_lease_until: null,
+      timezone: "Asia/Tehran",
+      next_task_number: 1,
+      ...input,
+    };
     Object.assign(row, input);
     this.workspaces.set(row.id, row);
+    return { ...row };
+  }
+  async setTimezone(id: string, timezone: string) {
+    const row = this.workspaces.get(id)!;
+    row.timezone = timezone;
     return { ...row };
   }
   async workspaceById(id: string) {
@@ -21,6 +43,22 @@ export class MemoryTaskStore implements TaskStore {
   async migrateWorkspace(oldChatId: bigint, input: WorkspaceInput) {
     const old = [...this.workspaces.values()].find((w) => w.telegram_chat_id === oldChatId);
     if (!old) return this.workspace(input);
+    const newer = [...this.workspaces.values()].find(
+      (w) => w.telegram_chat_id === input.telegram_chat_id && w.id !== old.id,
+    );
+    if (newer) {
+      for (const request of this.requests.values())
+        if (request.workspace_id === newer.id) request.workspace_id = old.id;
+      const moving = [...this.records.values()]
+        .filter((t) => t.workspace_id === newer.id)
+        .sort((a, b) => a.number - b.number);
+      for (const task of moving) {
+        task.workspace_id = old.id;
+        task.number = old.next_task_number++;
+      }
+      old.tasks_thread_id = newer.tasks_thread_id ?? old.tasks_thread_id;
+      this.workspaces.delete(newer.id);
+    }
     Object.assign(old, input);
     return { ...old };
   }
@@ -108,7 +146,10 @@ export class MemoryTaskStore implements TaskStore {
       request_id: request.id,
       workspace_id: current.workspace_id,
       ...draft,
-      completed: false,
+      status: "todo",
+      number: this.workspaces.get(current.workspace_id)!.next_task_number++,
+      assignee_telegram_id: null,
+      assignee_name: null,
       completed_at: null,
       completed_by_telegram_id: null,
       card_chat_id: null,
@@ -123,22 +164,55 @@ export class MemoryTaskStore implements TaskStore {
     Object.assign(row, address);
     return { ...row };
   }
-  async complete(id: string, desired: boolean, actorId: bigint, now: Date) {
+  async taskByNumber(workspaceId: string, number: number) {
+    const row = [...this.records.values()].find((t) => t.workspace_id === workspaceId && t.number === number);
+    return row ? { ...row } : null;
+  }
+  async assign(id: string, assignee: TaskAssignee) {
     const row = this.records.get(id)!;
-    const changed = row.completed !== desired;
+    Object.assign(row, assignee);
+    return { ...row };
+  }
+  async deadline(id: string, deadline: Deadline) {
+    const row = this.records.get(id)!;
+    Object.assign(row, deadline);
+    return { ...row };
+  }
+  async transition(id: string, desired: TaskStatus, actorId: bigint, now: Date) {
+    const row = this.records.get(id)!;
+    const changed = row.status !== desired;
     if (changed)
       Object.assign(row, {
-        completed: desired,
-        completed_by_telegram_id: desired ? actorId : null,
-        completed_at: desired ? now : null,
+        status: desired,
+        completed_by_telegram_id: desired === "done" ? actorId : null,
+        completed_at: desired === "done" ? now : null,
       });
     return { task: { ...row }, changed };
   }
-  async tasks(workspaceId: string, completed: boolean) {
+  async remove(id: string, workspaceId: string) {
+    const row = this.records.get(id);
+    if (!row || row.workspace_id !== workspaceId) return null;
+    Object.assign(this.requests.get(row.request_id)!, {
+      state: "ignored",
+      lease_until: null,
+      error_code: "TASK_DELETED",
+      request_text: "",
+    });
+    this.records.delete(id);
+    return { ...row };
+  }
+  async tasks(workspaceId: string, filter: TaskListFilter) {
+    const statuses = filter.status ? [filter.status] : filter.all ? null : ACTIVE_TASK_STATUSES;
     return [...this.records.values()]
-      .filter((t) => t.workspace_id === workspaceId && t.completed === completed)
-      .slice(-20)
-      .reverse()
+      .filter(
+        (t) =>
+          t.workspace_id === workspaceId &&
+          (!statuses || statuses.includes(t.status)) &&
+          (filter.assigneeId === undefined || t.assignee_telegram_id === filter.assigneeId) &&
+          (!filter.overdueAt || (ACTIVE_TASK_STATUSES.includes(t.status) && !!t.due_at && t.due_at < filter.overdueAt)),
+      )
+      .sort((a, b) => b.number - a.number)
+      .slice(0, 20)
       .map((t) => ({ ...t }));
   }
   async failedRequests(workspaceId: string) {

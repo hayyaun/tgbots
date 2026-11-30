@@ -45,6 +45,11 @@ async function startBot(token: string, agent: unknown) {
     { command: "tasks", description: strings.commands.tasks },
     { command: "settaskstopic", description: strings.commands.topic },
     { command: "help", description: strings.commands.help },
+    { command: "assign", description: strings.commands.assign },
+    { command: "unassign", description: strings.commands.unassign },
+    { command: "due", description: strings.commands.due },
+    { command: "status", description: strings.commands.status },
+    { command: "timezone", description: strings.commands.timezone },
   ]);
   await bot.init();
   const pollingTimeout = parseInt(process.env.POLLING_TIMEOUT || "1", 10);

@@ -9,6 +9,8 @@ function database() {
     findUnique: vi.fn(),
     findUniqueOrThrow: vi.fn(),
     findMany: vi.fn(),
+    findFirst: vi.fn(),
+    deleteMany: vi.fn(),
     updateMany: vi.fn(),
     upsert: vi.fn(),
     update: vi.fn(),
@@ -28,6 +30,8 @@ const input = {
   source_thread_id: null,
   requested_by_telegram_id: BigInt(7),
   request_text: "کار",
+  requested_at: new Date("2026-11-30T10:00:00Z"),
+  request_timezone: "Asia/Tehran",
 };
 
 describe("TaskouBot public Prisma persistence contracts (no database access)", () => {
@@ -72,35 +76,45 @@ describe("TaskouBot public Prisma persistence contracts (no database access)", (
     const lease = new Date();
     db.taskRequest.updateMany.mockResolvedValue({ count: 1 });
     db.taskRequest.findUniqueOrThrow.mockResolvedValue({ workspace_id: "migrated-workspace" });
-    db.task.upsert.mockResolvedValue({ id: "task" });
+    db.task.create.mockResolvedValue({ id: "task" });
+    db.taskWorkspace.update.mockResolvedValue({ next_task_number: 2 });
     const request = { id: "request", ...input } as TaskRequest;
-    const draft = { title: "کار", description: "توضیح", priority: "normal" as const };
+    const draft = {
+      title: "کار",
+      description: "توضیح",
+      priority: "normal" as const,
+      due_at: null,
+      due_has_time: false,
+    };
     expect(await store.saveDraft(request, lease, draft)).toEqual({ id: "task" });
     expect(db.$transaction).toHaveBeenCalledTimes(1);
-    expect(db.task.upsert).toHaveBeenCalledWith({
-      where: { request_id: "request" },
-      create: { ...draft, workspace_id: "migrated-workspace", request_id: "request" },
-      update: {},
+    expect(db.task.create).toHaveBeenCalledWith({
+      data: { ...draft, workspace_id: "migrated-workspace", request_id: "request", number: 1 },
+    });
+    expect(db.taskWorkspace.update).toHaveBeenCalledWith({
+      where: { id: "migrated-workspace" },
+      data: { next_task_number: { increment: 1 } },
+      select: { next_task_number: true },
     });
     db.taskRequest.updateMany.mockResolvedValue({ count: 0 });
-    db.task.upsert.mockClear();
+    db.task.create.mockClear();
     expect(await store.saveDraft(request, lease, draft)).toBeNull();
-    expect(db.task.upsert).not.toHaveBeenCalled();
+    expect(db.task.create).not.toHaveBeenCalled();
   });
   it("updates completion metadata only when the target state changes", async () => {
     const { db, store } = database();
     const now = new Date();
     db.task.updateMany.mockResolvedValue({ count: 0 });
-    db.task.findUniqueOrThrow.mockResolvedValue({ completed: true });
-    expect(await store.complete("id", true, BigInt(7), now)).toEqual({ changed: false, task: { completed: true } });
+    db.task.findUniqueOrThrow.mockResolvedValue({ status: "done" });
+    expect(await store.transition("id", "done", BigInt(7), now)).toEqual({ changed: false, task: { status: "done" } });
     expect(db.task.updateMany).toHaveBeenLastCalledWith({
-      where: { id: "id", completed: false },
-      data: { completed: true, completed_by_telegram_id: BigInt(7), completed_at: now },
+      where: { id: "id", status: { not: "done" } },
+      data: { status: "done", completed_by_telegram_id: BigInt(7), completed_at: now },
     });
-    await store.complete("id", false, BigInt(7), now);
+    await store.transition("id", "todo", BigInt(7), now);
     expect(db.task.updateMany).toHaveBeenLastCalledWith({
-      where: { id: "id", completed: true },
-      data: { completed: false, completed_by_telegram_id: null, completed_at: null },
+      where: { id: "id", status: { not: "todo" } },
+      data: { status: "todo", completed_by_telegram_id: null, completed_at: null },
     });
   });
   it("does not overwrite an admin's selected topic when a topic-creation lease is stale", async () => {
@@ -117,7 +131,14 @@ describe("TaskouBot public Prisma persistence contracts (no database access)", (
     db.taskWorkspace.findUnique
       .mockResolvedValueOnce({ id: "old", tasks_thread_id: null })
       .mockResolvedValueOnce({ id: "new", tasks_thread_id: 88 });
-    db.taskWorkspace.update.mockResolvedValue({ id: "old", telegram_chat_id: -BigInt(2002) });
+    db.task.findMany.mockResolvedValue([
+      { id: "moving1", number: 1 },
+      { id: "moving2", number: 2 },
+    ]);
+    let next = 5;
+    db.taskWorkspace.update.mockImplementation(async (args) =>
+      args.data.next_task_number ? { next_task_number: ++next } : { id: "old", telegram_chat_id: -BigInt(2002) },
+    );
     const replacement = { telegram_chat_id: -BigInt(2002), title: "Group", is_forum: true };
     expect(await store.migrateWorkspace(-BigInt(1001), replacement)).toEqual({
       id: "old",
@@ -126,11 +147,18 @@ describe("TaskouBot public Prisma persistence contracts (no database access)", (
     expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
       isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
     });
-    for (const delegate of [db.task, db.taskRequest])
-      expect(delegate.updateMany).toHaveBeenCalledWith({
-        where: { workspace_id: "new" },
-        data: { workspace_id: "old" },
-      });
+    expect(db.taskRequest.updateMany).toHaveBeenCalledWith({
+      where: { workspace_id: "new" },
+      data: { workspace_id: "old" },
+    });
+    expect(db.task.update).toHaveBeenNthCalledWith(1, {
+      where: { id: "moving1" },
+      data: { workspace_id: "old", number: 5 },
+    });
+    expect(db.task.update).toHaveBeenNthCalledWith(2, {
+      where: { id: "moving2" },
+      data: { workspace_id: "old", number: 6 },
+    });
     expect(db.taskWorkspace.delete).toHaveBeenCalledWith({ where: { id: "new" } });
     expect(db.taskWorkspace.update).toHaveBeenCalledWith({
       where: { id: "old" },
@@ -149,12 +177,12 @@ describe("TaskouBot public Prisma persistence contracts (no database access)", (
     const { db, store } = database();
     const now = new Date();
     db.taskRequest.updateMany.mockResolvedValue({ count: 0 });
-    await store.tasks("one", false);
+    await store.tasks("one", {});
     await store.failedRequests("one");
     await store.retry("request", "one", now);
     expect(db.task.findMany).toHaveBeenCalledWith({
-      where: { workspace_id: "one", completed: false },
-      orderBy: { created_at: "desc" },
+      where: { workspace_id: "one", status: { in: ["todo", "in_progress", "blocked"] } },
+      orderBy: { number: "desc" },
       take: 20,
     });
     expect(db.taskRequest.findMany).toHaveBeenCalledWith({
@@ -163,5 +191,62 @@ describe("TaskouBot public Prisma persistence contracts (no database access)", (
       take: 10,
     });
     expect(db.taskRequest.updateMany.mock.calls[0][0].where).toMatchObject({ id: "request", workspace_id: "one" });
+  });
+  it("reuses an existing request's task without allocating another short number", async () => {
+    const { db, store } = database();
+    const lease = new Date();
+    db.taskRequest.updateMany.mockResolvedValue({ count: 1 });
+    db.taskRequest.findUniqueOrThrow.mockResolvedValue({ workspace_id: "one" });
+    db.task.findUnique.mockResolvedValue({ id: "existing", number: 8 });
+    expect(
+      await store.saveDraft({ id: "request", ...input } as TaskRequest, lease, {
+        title: "کار",
+        description: "توضیح",
+        priority: "normal",
+        due_at: null,
+        due_has_time: false,
+      }),
+    ).toEqual({ id: "existing", number: 8 });
+    expect(db.taskWorkspace.update).not.toHaveBeenCalled();
+    expect(db.task.create).not.toHaveBeenCalled();
+  });
+  it("ignores the durable request before deletion and scopes permanent removal to its workspace", async () => {
+    const { db, store } = database();
+    db.task.findUnique.mockResolvedValue({ id: "task", workspace_id: "one", request_id: "request" });
+    db.task.deleteMany.mockResolvedValue({ count: 1 });
+    expect(await store.remove("task", "other")).toBeNull();
+    expect(db.taskRequest.update).not.toHaveBeenCalled();
+    expect(await store.remove("task", "one")).toMatchObject({ id: "task" });
+    expect(db.taskRequest.update).toHaveBeenCalledWith({
+      where: { id: "request" },
+      data: { state: "ignored", lease_until: null, error_code: "TASK_DELETED", request_text: "" },
+    });
+    expect(db.task.deleteMany).toHaveBeenCalledWith({ where: { id: "task", workspace_id: "one" } });
+    expect(db.taskRequest.update.mock.invocationCallOrder[0]).toBeLessThan(
+      db.task.deleteMany.mock.invocationCallOrder[0],
+    );
+  });
+  it("aborts the deletion transaction if a concurrent workspace change prevents the row deletion", async () => {
+    const { db, store } = database();
+    db.task.findUnique.mockResolvedValue({ id: "task", workspace_id: "one", request_id: "request" });
+    db.task.deleteMany.mockResolvedValue({ count: 0 });
+    await expect(store.remove("task", "one")).rejects.toThrow("TASK_CHANGED");
+    expect(db.$transaction).toHaveBeenCalledTimes(1);
+  });
+  it("combines mine/status/overdue predicates without overriding the explicit status", async () => {
+    const { db, store } = database();
+    const now = new Date();
+    await store.tasks("one", { status: "blocked", assigneeId: BigInt(7), overdueAt: now });
+    expect(db.task.findMany).toHaveBeenCalledWith({
+      where: {
+        workspace_id: "one",
+        status: "blocked",
+        assignee_telegram_id: BigInt(7),
+        due_at: { lt: now },
+        AND: { status: { in: ["todo", "in_progress", "blocked"] } },
+      },
+      orderBy: { number: "desc" },
+      take: 20,
+    });
   });
 });

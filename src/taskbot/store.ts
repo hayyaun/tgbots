@@ -1,4 +1,13 @@
-import type { RequestState, Task, TaskDraft, TaskRequest, Workspace } from "./types";
+import type {
+  Deadline,
+  RequestState,
+  Task,
+  TaskAssignee,
+  TaskDraft,
+  TaskRequest,
+  TaskStatus,
+  Workspace,
+} from "./types";
 
 export interface WorkspaceInput {
   telegram_chat_id: bigint;
@@ -12,15 +21,24 @@ export interface RequestInput {
   source_thread_id: number | null;
   requested_by_telegram_id: bigint;
   request_text: string;
+  requested_at: Date;
+  request_timezone: string;
 }
 export interface CardAddress {
   card_chat_id: bigint | null;
   card_message_id: number | null;
   card_thread_id: number | null;
 }
+export interface TaskListFilter {
+  status?: TaskStatus;
+  assigneeId?: bigint;
+  overdueAt?: Date;
+  all?: boolean;
+}
 export interface TaskStore {
   ready(): Promise<void>;
   workspace(input: WorkspaceInput): Promise<Workspace>;
+  setTimezone(id: string, timezone: string): Promise<Workspace>;
   workspaceById(id: string): Promise<Workspace | null>;
   migrateWorkspace(oldChatId: bigint, input: WorkspaceInput): Promise<Workspace>;
   linkTopic(workspaceId: string, threadId: number): Promise<Workspace>;
@@ -34,10 +52,14 @@ export interface TaskStore {
   finish(id: string, lease: Date, state: RequestState, errorCode?: string): Promise<boolean>;
   retry(id: string, workspaceId: string, now: Date): Promise<boolean>;
   task(id: string): Promise<Task | null>;
+  taskByNumber(workspaceId: string, number: number): Promise<Task | null>;
+  assign(id: string, assignee: TaskAssignee): Promise<Task>;
+  deadline(id: string, deadline: Deadline): Promise<Task>;
+  remove(id: string, workspaceId: string): Promise<Task | null>;
   taskByRequest(requestId: string): Promise<Task | null>;
   saveDraft(request: TaskRequest, lease: Date, draft: TaskDraft): Promise<Task | null>;
   card(id: string, address: CardAddress): Promise<Task>;
-  complete(id: string, desired: boolean, actorId: bigint, now: Date): Promise<{ task: Task; changed: boolean }>;
-  tasks(workspaceId: string, completed: boolean): Promise<Task[]>;
+  transition(id: string, desired: TaskStatus, actorId: bigint, now: Date): Promise<{ task: Task; changed: boolean }>;
+  tasks(workspaceId: string, filter: TaskListFilter): Promise<Task[]>;
   failedRequests(workspaceId: string): Promise<TaskRequest[]>;
 }

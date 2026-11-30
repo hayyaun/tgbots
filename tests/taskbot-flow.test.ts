@@ -1,134 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import { Bot } from "grammy";
-import type { Update } from "grammy/types";
-import { MemoryTaskStore } from "./support/taskbot-store";
-import { TaskService, TaskWorker, type TaskAnalyzer } from "../src/taskbot/service";
-import { BotTaskTelegram } from "../src/taskbot/telegram";
-import { setupTaskHandlers } from "../src/taskbot/controller";
+import { harness, draft } from "./support/taskbot-harness";
 import { TaskAnalysisError } from "../src/taskbot/ai";
 import { strings } from "../src/taskbot/strings";
-import type { Task } from "../src/taskbot/types";
-
-type Call = { method: string; payload: Record<string, unknown> };
-const draft = {
-  title: "رفع خطای ورود <کاربر>",
-  description: "کاکو، خطای ورود رو بررسی کن & نتیجه رو بگو.",
-  priority: "high" as const,
-};
-async function harness(analyzer?: TaskAnalyzer) {
-  const store = new MemoryTaskStore();
-  const calls: Call[] = [];
-  const state = { canManageTopics: true, admin: true, failSend: false, failEdit: false };
-  const bot = new Bot("42:TEST_ONLY");
-  bot.api.config.use(async (_previous, method, payload) => {
-    const data = payload as Record<string, unknown>;
-    calls.push({ method, payload: data });
-    let result: unknown = true;
-    if (method === "getMe") result = { id: 42, first_name: "تسکو", username: "TaskouBot", is_bot: true };
-    else if (method === "getChatAdministrators")
-      result = state.admin ? [{ status: "administrator", user: { id: 7, is_bot: false, first_name: "Admin" } }] : [];
-    else if (method === "getChatMember")
-      result = state.canManageTopics ? { status: "administrator", can_manage_topics: true } : { status: "member" };
-    else if (method === "createForumTopic") result = { name: strings.topicName, message_thread_id: 99, icon_color: 0 };
-    else if (method === "sendMessage") {
-      if (state.failSend && data.parse_mode === "HTML") throw new Error("delivery unavailable");
-      result = {
-        message_id: 1000 + calls.length,
-        date: 1,
-        chat: { id: Number(data.chat_id), type: "supergroup", title: "Test" },
-        text: data.text,
-      };
-    } else if (method === "editMessageText" && state.failEdit && data.parse_mode === "HTML")
-      throw new Error("card unavailable");
-    else if (!["answerCallbackQuery", "editMessageText"].includes(method))
-      throw new Error("Unexpected method: " + method);
-    return { ok: true, result } as never;
-  });
-  await bot.init();
-  const analyze = vi.fn<TaskAnalyzer>(analyzer ?? (async () => ({ kind: "task", task: draft })));
-  const log = vi.fn();
-  const service = new TaskService(store, new BotTaskTelegram(bot), analyze, log);
-  const worker = new TaskWorker(service, log);
-  setupTaskHandlers(bot, service, worker);
-  let updateId = 1;
-  let messageId = 1;
-  async function message(
-    text = "@TaskouBot خطای ورود رو درست کن",
-    options: {
-      chatId?: number;
-      forum?: boolean;
-      thread?: number;
-      id?: number;
-      private?: boolean;
-      extra?: Record<string, unknown>;
-    } = {},
-  ) {
-    const first = text.split(" ")[0];
-    const message = {
-      message_id: options.id ?? messageId++,
-      date: 1,
-      chat: options.private
-        ? { id: 7, type: "private", first_name: "User" }
-        : {
-            id: options.chatId ?? -1001,
-            type: "supergroup",
-            title: "گروه",
-            is_forum: options.forum ? true : undefined,
-          },
-      from: { id: 7, is_bot: false, first_name: "User" },
-      message_thread_id: options.thread,
-      text,
-      entities: first.startsWith("/")
-        ? [{ type: "bot_command", offset: 0, length: first.length }]
-        : first === "@TaskouBot"
-          ? [{ type: "mention", offset: 0, length: 10 }]
-          : [],
-      ...options.extra,
-    };
-    await bot.handleUpdate({ update_id: updateId++, message } as Update);
-    await worker.idle();
-    return message;
-  }
-  async function tap(task: Task, action = "done", options: { chatId?: number; actorId?: number; raw?: string } = {}) {
-    await bot.handleUpdate({
-      update_id: updateId++,
-      callback_query: {
-        id: String(updateId),
-        chat_instance: "test",
-        data: options.raw ?? "task:" + action + ":" + task.id,
-        from: { id: options.actorId ?? 7, is_bot: false, first_name: "User" },
-        message: {
-          message_id: task.card_message_id ?? 1,
-          date: 1,
-          chat: {
-            id: options.chatId ?? -1001,
-            type: "supergroup",
-            title: "گروه",
-            is_forum: [...store.workspaces.values()].find((w) => w.telegram_chat_id === BigInt(options.chatId ?? -1001))
-              ?.is_forum
-              ? true
-              : undefined,
-          },
-          text: "card",
-        },
-      },
-    } as Update);
-    await worker.idle();
-  }
-  const cards = () =>
-    calls.filter(
-      (c) => c.method === "sendMessage" && c.payload.parse_mode === "HTML" && String(c.payload.text).startsWith("☐ "),
-    );
-  const edits = () => calls.filter((c) => c.method === "editMessageText" && c.payload.parse_mode === "HTML");
-  return { bot, store, service, worker, analyze, calls, state, message, tap, cards, edits, log };
-}
 
 describe("تسکو full Telegram task flow", () => {
   it("creates an escaped Persian task card in an ordinary group and confirms it", async () => {
     const h = await harness();
     await h.message();
     const task = [...h.store.records.values()][0];
-    expect(task).toMatchObject({ ...draft, completed: false, card_chat_id: -BigInt(1001), card_thread_id: null });
+    expect(task).toMatchObject({ ...draft, status: "todo", card_chat_id: -BigInt(1001), card_thread_id: null });
     expect([...h.store.requests.values()][0]).toMatchObject({
       state: "completed",
       requested_by_telegram_id: BigInt(7),
@@ -138,10 +18,17 @@ describe("تسکو full Telegram task flow", () => {
     expect(h.cards()[0].payload.text).toContain("&lt;کاربر&gt;");
     expect(h.cards()[0].payload.text).toContain("&amp;");
     expect(h.cards()[0].payload.reply_markup).toMatchObject({
-      inline_keyboard: [[{ text: strings.markDone, callback_data: "task:done:" + task.id }]],
+      inline_keyboard: expect.arrayContaining([
+        [
+          { text: strings.markDone, callback_data: "task:done:" + task.id },
+          { text: strings.removeTask, callback_data: "task:delete:" + task.id },
+        ],
+      ]),
     });
     expect(h.calls.some((c) => c.method === "createForumTopic")).toBe(false);
-    expect(h.calls.some((c) => c.payload.text === strings.created(draft.title))).toBe(true);
+    expect(
+      h.calls.some((c) => c.payload.text === strings.created(draft.title, [...h.store.records.values()][0].number)),
+    ).toBe(true);
   });
   it("done/reopen uses explicit states, preserves first completer on duplicate taps, and clears metadata on reopen", async () => {
     const h = await harness();
@@ -151,18 +38,23 @@ describe("تسکو full Telegram task flow", () => {
     const completedAt = h.store.records.get(task.id)!.completed_at;
     await h.tap(task, "done", { actorId: 8 });
     expect(h.store.records.get(task.id)).toMatchObject({
-      completed: true,
+      status: "done",
       completed_by_telegram_id: BigInt(7),
       completed_at: completedAt,
     });
     expect(h.edits()).toHaveLength(1);
     expect(h.edits()[0].payload.reply_markup).toMatchObject({
-      inline_keyboard: [[{ text: strings.reopen, callback_data: "task:open:" + task.id }]],
+      inline_keyboard: expect.arrayContaining([
+        [
+          { text: strings.reopen, callback_data: "task:open:" + task.id },
+          { text: strings.removeTask, callback_data: "task:delete:" + task.id },
+        ],
+      ]),
     });
     await h.tap(task, "open");
     await h.tap(task, "open");
     expect(h.store.records.get(task.id)).toMatchObject({
-      completed: false,
+      status: "todo",
       completed_by_telegram_id: null,
       completed_at: null,
     });
@@ -174,7 +66,7 @@ describe("تسکو full Telegram task flow", () => {
     await h.message();
     const task = [...h.store.records.values()][0];
     await Promise.all([h.tap(task, "done"), h.tap(task, "open"), h.tap(task, "done", { actorId: 8 })]);
-    expect(h.store.records.get(task.id)).toMatchObject({ completed: true, completed_by_telegram_id: BigInt(8) });
+    expect(h.store.records.get(task.id)).toMatchObject({ status: "done", completed_by_telegram_id: BigInt(8) });
     expect(String(h.edits().at(-1)?.payload.text)).toContain(strings.done);
   });
   it("never mutates a task from another group, even with a valid callback ID", async () => {
@@ -182,7 +74,7 @@ describe("تسکو full Telegram task flow", () => {
     await h.message();
     const task = [...h.store.records.values()][0];
     for (const action of ["done", "open", "show", "retry"]) await h.tap(task, action, { chatId: -2002 });
-    expect(h.store.records.get(task.id)!.completed).toBe(false);
+    expect(h.store.records.get(task.id)!.status).toBe("todo");
     expect(h.edits()).toHaveLength(0);
     expect(h.cards()).toHaveLength(1);
   });
@@ -295,11 +187,11 @@ describe("تسکو full Telegram task flow", () => {
     const task = [...h.store.records.values()][0];
     h.state.failEdit = true;
     await h.tap(task);
-    expect(h.store.records.get(task.id)).toMatchObject({ completed: true, card_message_id: null });
+    expect(h.store.records.get(task.id)).toMatchObject({ status: "done", card_message_id: null });
     h.state.failEdit = false;
     await h.tap(task);
     const latest = h.store.records.get(task.id)!;
-    expect(latest.completed).toBe(true);
+    expect(latest.status).toBe("done");
     expect(latest.card_message_id).not.toBeNull();
     expect(h.calls.filter((c) => c.method === "sendMessage" && String(c.payload.text).startsWith("✅ "))).toHaveLength(
       1,
@@ -313,10 +205,11 @@ describe("تسکو full Telegram task flow", () => {
     await h.tap(task);
     await h.message("/tasks done");
     const list = h.calls.at(-1)!;
-    expect(list.payload.text).toContain(strings.completedTasks);
-    expect(list.payload.reply_markup).toMatchObject({ inline_keyboard: [[{ callback_data: "task:show:" + task.id }]] });
+    expect(list.method).toBe("sendRichMessage");
+    expect((list.payload.rich_message as { html: string }).html).toContain(strings.completedTasks);
+    expect((list.payload.rich_message as { html: string }).html).toContain('data="task:show:' + task.id + '"');
     await h.message("/tasks", { chatId: -2002 });
-    expect(h.calls.at(-1)!.payload.text).toContain(strings.noTasks);
+    expect((h.calls.at(-1)!.payload.rich_message as { html: string }).html).toContain(strings.noTasks);
     const oldCard = task.card_message_id;
     await h.tap(task, "show");
     expect(h.store.records.get(task.id)!.card_message_id).not.toBe(oldCard);
@@ -350,7 +243,7 @@ describe("تسکو full Telegram task flow", () => {
     await h.tap(task, "done", { chatId: -2002 });
     expect(h.store.records.get(task.id)).toMatchObject({
       workspace_id: workspace.id,
-      completed: true,
+      status: "done",
       card_chat_id: -BigInt(2002),
     });
   });
@@ -381,7 +274,7 @@ describe("TaskouBot delivery and status regressions", () => {
     const request = [...h.store.requests.values()][0];
     await h.service.status(request);
     expect(h.calls.filter((c) => c.method === "sendMessage" && c.payload.text === strings.creating)).toHaveLength(1);
-    expect(h.calls.at(-1)!.payload.text).toBe(strings.created(draft.title));
+    expect(h.calls.at(-1)!.payload.text).toBe(strings.created(draft.title, [...h.store.records.values()][0].number));
     expect(h.calls.at(-1)!.payload.reply_markup).toMatchObject({ inline_keyboard: [[]] });
   });
   it("recovers delivery to a replaced topic without running AI again", async () => {
@@ -411,7 +304,7 @@ describe("TaskouBot delivery and status regressions", () => {
     h.store.records.clear();
     for (let index = 0; index < 20; index++) {
       const id = "00000000-0000-0000-0000-" + String(index).padStart(12, "0");
-      h.store.records.set(id, { ...sample, id, title: "ک".repeat(160) });
+      h.store.records.set(id, { ...sample, id, number: index + 1, title: "ک".repeat(160) });
     }
     for (let index = 1; index <= 10; index++) {
       const { request } = await h.store.reserve({
@@ -421,20 +314,17 @@ describe("TaskouBot delivery and status regressions", () => {
         source_thread_id: null,
         requested_by_telegram_id: BigInt(7),
         request_text: "ک".repeat(1000),
+        requested_at: new Date(),
+        request_timezone: "Asia/Tehran",
       });
       h.store.requests.get(request.id)!.state = "failed";
     }
     await h.message("/tasks");
     const list = h.calls.at(-1)!.payload;
-    expect(String(list.text).replace(/<[^>]*>/g, "").length).toBeLessThanOrEqual(4096);
-    expect(list.reply_markup).toMatchObject({
-      inline_keyboard: expect.arrayContaining([
-        expect.arrayContaining([
-          expect.objectContaining({ callback_data: "task:show:00000000-0000-0000-0000-000000000019" }),
-        ]),
-      ]),
-    });
-    expect((list.reply_markup as { inline_keyboard: unknown[] }).inline_keyboard).toHaveLength(30);
+    const html = (list.rich_message as { html: string }).html;
+    expect(Buffer.byteLength(html, "utf8")).toBeLessThanOrEqual(32768);
+    expect(html).toContain('data="task:show:00000000-0000-0000-0000-000000000019"');
+    expect(html.match(/<tg-button /g)).toHaveLength(30);
   });
   it("reports transient queue read failures and recovers on the next scan", async () => {
     const h = await harness();
@@ -457,6 +347,8 @@ describe("TaskouBot durable queue and shutdown", () => {
         source_thread_id: null,
         requested_by_telegram_id: BigInt(7),
         request_text: "کار",
+        requested_at: new Date(),
+        request_timezone: "Asia/Tehran",
       })
     ).request;
   }

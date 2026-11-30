@@ -1,3 +1,4 @@
+import { normalizeDigits } from "./dates";
 import type { MessageEntity } from "grammy/types";
 
 export interface IncomingTaskMessage {
@@ -33,11 +34,33 @@ export function extractTaskInput(message: IncomingTaskMessage, bot: { id: number
   return request;
 }
 
-export function parseTaskAction(data: string): { action: "done" | "open" | "retry" | "show"; id: string } | null {
-  const match = /^task:(done|open|retry|show):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(
-    data,
-  );
-  return match
-    ? { action: match[1].toLowerCase() as "done" | "open" | "retry" | "show", id: match[2].toLowerCase() }
+export const TASK_ACTIONS = [
+  "done",
+  "open",
+  "in_progress",
+  "blocked",
+  "cancelled",
+  "claim",
+  "release",
+  "due",
+  "delete",
+  "delete_confirm",
+  "delete_cancel",
+  "retry",
+  "show",
+] as const;
+export type TaskAction = (typeof TASK_ACTIONS)[number];
+export function parseTaskAction(data: string): { action: TaskAction; id: string } | null {
+  const match = /^task:([a-z_]+):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(data);
+  if (!match || !TASK_ACTIONS.includes(match[1].toLowerCase() as TaskAction)) return null;
+  return { action: match[1].toLowerCase() as TaskAction, id: match[2].toLowerCase() };
+}
+
+export function parseTaskNumber(input: string): { number: number; rest: string } | null {
+  const match = /^#?([0-9]+)(?:\s+([\s\S]*))?$/.exec(normalizeDigits(input.trim()));
+  if (!match) return null;
+  const number = Number(match[1]);
+  return Number.isSafeInteger(number) && number > 0 && number <= 2147483647
+    ? { number, rest: (match[2] ?? "").trim() }
     : null;
 }
