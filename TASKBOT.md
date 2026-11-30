@@ -15,7 +15,7 @@ TaskouBot manages group-owned tasks in the shared five-bot process. All replies,
 
 Task cards have explicit state buttons with emojis. Active cards place the trash button beside Done. Terminal cards provide Reopen plus trash. Anyone in the group can use the collaboration controls. Claiming an already assigned task does not silently replace its assignee; an explicit assignment command can reassign it. Repeated state taps are idempotent; the first completion actor/time is preserved until the task leaves Done.
 
-Lists use the supported Telegram `sendRichMessage` API with `rich_message.html` and `is_rtl: true`, including a compact table, status icons, assignee links, deadlines and inline task-number buttons. All dynamic text is escaped. List previews are bounded for rich-message limits; full task descriptions remain on their cards. Rich messages were introduced in Bot API10.2 and remain available in10.5; grammY1.48 already exposes the API without a custom transport.
+Lists use the supported Telegram `sendRichMessage` API with `rich_message.html` and `is_rtl: true`, including a compact table, status icons, assignee links, deadlines and inline task-number buttons. All dynamic text is escaped. List previews are bounded for rich-message limits; full task descriptions remain on their cards. Rich messages were introduced in Bot API10.1 and remain available in10.5; grammY1.48 already exposes the API without a custom transport.
 
 ## Deadlines and AI
 
