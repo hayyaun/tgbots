@@ -305,3 +305,11 @@ describe("TaskouBot durable reminder claims", () => {
     });
   });
 });
+
+describe("Existing task priority updates", () => {
+  it("writes only the existing priority field and preserves deadline/reminder metadata", async () => {
+    const { db, store } = database();
+    await store.priority("task", "urgent");
+    expect(db.task.update).toHaveBeenCalledWith({ where: { id: "task" }, data: { priority: "urgent" } });
+  });
+});

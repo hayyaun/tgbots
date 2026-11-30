@@ -1,3 +1,4 @@
+import { TASK_PRIORITIES, TASK_STATUSES } from "./types";
 import { normalizeDigits } from "./dates";
 import type { MessageEntity } from "grammy/types";
 
@@ -48,6 +49,11 @@ export const TASK_ACTIONS = [
   "delete_cancel",
   "retry",
   "show",
+  "edit_status",
+  "edit_priority",
+  "edit_cancel",
+  ...TASK_STATUSES.map((value) => `status_${value}` as const),
+  ...TASK_PRIORITIES.map((value) => `priority_${value}` as const),
 ] as const;
 export type TaskAction = (typeof TASK_ACTIONS)[number];
 export function parseTaskAction(data: string): { action: TaskAction; id: string } | null {

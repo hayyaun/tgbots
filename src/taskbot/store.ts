@@ -5,6 +5,7 @@ import type {
   TaskAssignee,
   TaskDraft,
   TaskRequest,
+  TaskPriority,
   TaskStatus,
   Workspace,
 } from "./types";
@@ -56,6 +57,7 @@ export interface TaskStore {
   task(id: string): Promise<Task | null>;
   taskByNumber(workspaceId: string, number: number): Promise<Task | null>;
   assign(id: string, assignee: TaskAssignee): Promise<Task>;
+  priority(id: string, priority: TaskPriority): Promise<Task>;
   deadline(id: string, deadline: Deadline): Promise<Task>;
   remove(id: string, workspaceId: string): Promise<Task | null>;
   taskByRequest(requestId: string): Promise<Task | null>;

@@ -1,7 +1,7 @@
 import { ACTIVE_TASK_STATUSES } from "./types";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import type { CardAddress, RequestInput, TaskListFilter, TaskStore, WorkspaceInput } from "./store";
-import type { Deadline, RequestState, TaskAssignee, TaskDraft, TaskRequest, TaskStatus } from "./types";
+import type { Deadline, RequestState, TaskAssignee, TaskDraft, TaskRequest, TaskPriority, TaskStatus } from "./types";
 
 const dueWhere = (now: Date): Prisma.TaskRequestWhereInput => ({
   OR: [{ state: "pending" }, { state: "processing", OR: [{ lease_until: null }, { lease_until: { lte: now } }] }],
@@ -212,6 +212,9 @@ export class PrismaTaskStore implements TaskStore {
   }
   async assign(id: string, assignee: TaskAssignee) {
     return this.db.task.update({ where: { id }, data: assignee });
+  }
+  async priority(id: string, priority: TaskPriority) {
+    return this.db.task.update({ where: { id }, data: { priority } });
   }
   async deadline(id: string, deadline: Deadline) {
     return this.db.task.update({

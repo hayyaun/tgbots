@@ -7,7 +7,14 @@ import { extractTaskInput, MAX_TASK_INPUT_LENGTH, parseTaskAction, parseTaskNumb
 import type { TaskService, TaskWorker } from "./service";
 import { strings } from "./strings";
 import type { TaskListFilter, WorkspaceInput } from "./store";
-import { TASK_STATUSES, type TaskAssignee, type TaskStatus, type Task, type Workspace } from "./types";
+import {
+  TASK_STATUSES,
+  type TaskAssignee,
+  type TaskStatus,
+  type TaskPriority,
+  type Task,
+  type Workspace,
+} from "./types";
 import { TaskInputPrompts, type TaskPrompt } from "./prompts";
 
 function group(ctx: Context): WorkspaceInput | null {
@@ -361,8 +368,32 @@ export function setupTaskHandlers(bot: Bot, service: TaskService, worker: TaskWo
         }
         return;
       }
+      if (
+        action.action === "edit_cancel" ||
+        action.action.startsWith("status_") ||
+        action.action.startsWith("priority_")
+      ) {
+        const choice =
+          action.action === "edit_cancel"
+            ? { kind: "cancel" as const }
+            : action.action.startsWith("status_")
+              ? { kind: "status" as const, value: action.action.slice(7) as TaskStatus }
+              : { kind: "priority" as const, value: action.action.slice(9) as TaskPriority };
+        const result = await service.selectEditMenu(action.id, workspace, choice, BigInt(ctx.from.id));
+        if (result !== "ok") await reply(ctx, result === "expired" ? strings.editExpired : strings.unavailable);
+        return;
+      }
       const task = await store.task(action.id);
       if (!task || task.workspace_id !== workspace.id) return reply(ctx, strings.unavailable);
+      if (action.action === "edit_status" || action.action === "edit_priority") {
+        await service.openEditMenu(
+          task.id,
+          workspace,
+          action.action === "edit_status" ? "status" : "priority",
+          ctx.msg?.message_id,
+        );
+        return;
+      }
       if (action.action === "delete") {
         const token = confirmations.issue(task.id, workspace.id, ctx.from.id);
         const sent = await bot.api.sendMessage(ctx.chat!.id, strings.deleteQuestion(task.number), {

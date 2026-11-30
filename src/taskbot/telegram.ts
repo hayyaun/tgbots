@@ -1,6 +1,14 @@
 import { type Bot } from "grammy";
-import { renderTaskCard, richNotice, renderOverdueReminder, retryKeyboard, taskLinkKeyboard } from "./cards";
+import {
+  renderTaskCard,
+  richNotice,
+  renderOverdueReminder,
+  retryKeyboard,
+  taskLinkKeyboard,
+  taskKeyboard,
+} from "./cards";
 import { strings } from "./strings";
+import type { TaskCardMenu } from "./menus";
 import type { Task, TaskRequest, Workspace } from "./types";
 
 export class TaskDeliveryError extends Error {
@@ -14,7 +22,7 @@ export interface TaskTelegram {
   acknowledge(request: TaskRequest, text: string, retry: boolean): Promise<number>;
   createTopic(workspace: Workspace): Promise<number>;
   sendCard(workspace: Workspace, task: Task, threadId: number | null): Promise<number>;
-  editCard(task: Task, workspace: Workspace): Promise<void>;
+  editCard(task: Task, workspace: Workspace, menu?: TaskCardMenu): Promise<void>;
   removeCard(task: Task): Promise<void>;
   remind(workspace: Workspace, task: Task, threadId: number | null): Promise<void>;
 }
@@ -50,19 +58,19 @@ export class BotTaskTelegram implements TaskTelegram {
       { html: renderTaskCard(task, workspace.timezone), is_rtl: true },
       {
         message_thread_id: threadId ?? undefined,
-        reply_markup: { inline_keyboard: [] },
+        reply_markup: taskKeyboard(task),
       },
     );
     return sent.message_id;
   }
-  async editCard(task: Task, workspace: Workspace) {
+  async editCard(task: Task, workspace: Workspace, menu?: TaskCardMenu) {
     if (task.card_chat_id === null || task.card_message_id === null) throw new TaskDeliveryError("DELIVERY_FAILED");
     await this.bot.api.editMessageText(
       task.card_chat_id.toString(),
       task.card_message_id,
       { html: renderTaskCard(task, workspace.timezone), is_rtl: true },
       {
-        reply_markup: { inline_keyboard: [] },
+        reply_markup: taskKeyboard(task, menu),
       },
     );
   }

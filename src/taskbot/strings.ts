@@ -75,6 +75,10 @@ export const strings = {
   releaseTask: "👤 مسئول رو بردار",
   setDue: "📅 مهلتش چیه؟",
   addField: "+",
+  editField: "✏️",
+  removeColumn: "حذف",
+  cancelEdit: "↩️ انصراف",
+  editExpired: "عامو ای گزینه دیگه اعتبار نداره. مداد کنار وضعیت یا اولویت رو دوباره بزن.",
   removeField: "−",
   overdueReminder: (number: number, title: string) =>
     "عامو من کار #" + number + " «" + title + "» ام، مهلتم گذشت و هنوز موندم! چرا انجامم ندادی؟",
@@ -128,7 +132,7 @@ export const strings = {
     ". مهلت های قبلی هم با همین منطقه نمایش داده میشن؛ زمان اصلی شون عوض نشده.",
   statusNames: {
     todo: "انجام نشده",
-    in_progress: "داریم انجامش میدیم",
+    in_progress: "در حال انجام",
     blocked: "گیر کرده",
     done: "انجام شده",
     cancelled: "لغو شده",

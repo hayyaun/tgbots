@@ -8,6 +8,7 @@ import type {
   TaskAssignee,
   TaskDraft,
   TaskRequest,
+  TaskPriority,
   TaskStatus,
   Workspace,
 } from "../../src/taskbot/types";
@@ -175,6 +176,11 @@ export class MemoryTaskStore implements TaskStore {
   async assign(id: string, assignee: TaskAssignee) {
     const row = this.records.get(id)!;
     Object.assign(row, assignee);
+    return { ...row };
+  }
+  async priority(id: string, priority: TaskPriority) {
+    const row = this.records.get(id)!;
+    row.priority = priority;
     return { ...row };
   }
   async deadline(id: string, deadline: Deadline) {

@@ -44,14 +44,21 @@ async function overdue(h: H) {
 }
 
 describe("Compact rich cards and deadline replies", () => {
-  it("keeps task controls inside rich HTML and places field buttons beside their values", async () => {
+  it("keeps field controls inside rich HTML and Done in its native keyboard", async () => {
     const h = await harness();
     await h.message();
     const task = taskOf(h);
     const card = h.cards()[0];
     const html = htmlOf(card);
-    expect(card.payload).toMatchObject({ rich_message: { is_rtl: true }, reply_markup: { inline_keyboard: [] } });
-    expect(html).toContain(">🗑️</tg-button>");
+    expect(card.payload).toMatchObject({
+      rich_message: { is_rtl: true },
+      reply_markup: {
+        inline_keyboard: [[{ text: strings.markDone, callback_data: "task:done:" + task.id, style: "success" }]],
+      },
+    });
+    expect(html).not.toContain("task:delete:");
+    expect(html).toContain('data="task:edit_status:' + task.id + '"');
+    expect(html).toContain('data="task:edit_priority:' + task.id + '"');
     expect(html).toContain('data="task:claim:' + task.id + '">+</tg-button>');
     expect(html).toContain('data="task:due:' + task.id + '">+</tg-button>');
     for (const action of ["cancelled", "blocked", "in_progress"])
@@ -59,17 +66,9 @@ describe("Compact rich cards and deadline replies", () => {
     expect(html).toContain("&lt;کاربر&gt;");
     await h.tap(task);
     expect(h.edits().at(-1)!.payload).not.toHaveProperty("text");
-    expect(htmlOf(h.edits().at(-1)!)).toContain('style="primary" data="task:open:' + task.id + '"');
-    expect(
-      h.calls
-        .filter(
-          (c) =>
-            htmlOf(c).startsWith("<p><b>") &&
-            c.payload.reply_markup &&
-            "inline_keyboard" in (c.payload.reply_markup as object),
-        )
-        .every((c) => (c.payload.reply_markup as { inline_keyboard: unknown[] }).inline_keyboard.length === 0),
-    ).toBe(true);
+    expect(h.edits().at(-1)!.payload.reply_markup).toMatchObject({
+      inline_keyboard: [[{ text: strings.reopen, callback_data: "task:open:" + task.id, style: "primary" }]],
+    });
   });
   it("uses native keyboard controls on small notices and clears them on completion", async () => {
     const h = await harness();

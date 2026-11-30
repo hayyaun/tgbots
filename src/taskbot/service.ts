@@ -1,5 +1,7 @@
 import { defaultDeadline } from "./dates";
 import { TaskAnalysisError } from "./ai";
+import { TaskCardMenus, type TaskCardMenu, type TaskMenuChoice } from "./menus";
+import { TASK_PRIORITIES, TASK_STATUSES } from "./types";
 import { ResourceLocks } from "./locks";
 import type { TaskStore } from "./store";
 import { strings } from "./strings";
@@ -15,6 +17,7 @@ export type TaskLog = (code: string, metadata: { requestId?: string; taskId?: st
 const LEASE_MS = 120_000;
 
 export class TaskService {
+  private readonly menus = new TaskCardMenus();
   private readonly taskLocks = new ResourceLocks();
   private readonly statusLocks = new ResourceLocks();
   private readonly topicLocks = new ResourceLocks();
@@ -82,8 +85,9 @@ export class TaskService {
   }
 
   private async publishUnlocked(task: Task, workspace: Workspace, changed = false, forceNew = false): Promise<Task> {
+    const hadMenu = this.menus.closeTask(task.id);
     if (!forceNew && task.card_chat_id === workspace.telegram_chat_id && task.card_message_id !== null) {
-      if (!changed) return task;
+      if (!changed && !hadMenu) return task;
       try {
         await this.telegram.editCard(task, workspace);
         return task;
@@ -164,6 +168,65 @@ export class TaskService {
     }
   }
 
+  async openEditMenu(id: string, workspace: Workspace, kind: TaskCardMenu["kind"], sourceMessageId?: number) {
+    return this.taskLocks.run(id, async () => {
+      const task = await this.store.task(id);
+      if (!task || task.workspace_id !== workspace.id) return null;
+      const current = await this.publishUnlocked(
+        task,
+        workspace,
+        false,
+        sourceMessageId !== undefined && sourceMessageId !== task.card_message_id,
+      );
+      const menu = this.menus.issue(current.id, workspace.id, kind);
+      try {
+        await this.telegram.editCard(current, workspace, menu);
+      } catch {
+        this.menus.closeTask(current.id);
+        await this.store.card(current.id, { card_chat_id: null, card_message_id: null, card_thread_id: null });
+        throw new TaskDeliveryError("DELIVERY_FAILED");
+      }
+      return current;
+    });
+  }
+  async selectEditMenu(
+    token: string,
+    workspace: Workspace,
+    choice: TaskMenuChoice,
+    actorId: bigint,
+  ): Promise<"ok" | "expired" | "unavailable"> {
+    const pending = this.menus.peek(token);
+    if (!pending) return "expired";
+    if (pending.workspaceId !== workspace.id) return "unavailable";
+    return this.taskLocks.run(pending.taskId, async () => {
+      const menu = this.menus.peek(token);
+      if (!menu) return "expired";
+      const task = await this.store.task(menu.taskId);
+      if (!task || task.workspace_id !== workspace.id) {
+        this.menus.closeTask(menu.taskId);
+        return "unavailable";
+      }
+      if (menu.expires <= Date.now()) {
+        await this.publishUnlocked(task, workspace);
+        return "expired";
+      }
+      if (choice.kind !== "cancel" && choice.kind !== menu.kind) return "expired";
+      let current = task;
+      let changed = false;
+      if (choice.kind === "status") {
+        if (!TASK_STATUSES.includes(choice.value)) return "expired";
+        const result = await this.store.transition(task.id, choice.value, actorId, new Date());
+        current = result.task;
+        changed = result.changed;
+      } else if (choice.kind === "priority") {
+        if (!TASK_PRIORITIES.includes(choice.value)) return "expired";
+        changed = task.priority !== choice.value;
+        if (changed) current = await this.store.priority(task.id, choice.value);
+      }
+      await this.publishUnlocked(current, workspace, changed);
+      return "ok";
+    });
+  }
   async setCompleted(id: string, workspace: Workspace, desired: boolean, actorId: bigint) {
     return this.setStatus(id, workspace, desired ? "done" : "todo", actorId);
   }
@@ -217,6 +280,7 @@ export class TaskService {
     return this.taskLocks.run(id, async () => {
       const task = await this.store.remove(id, workspace.id);
       if (!task) return null;
+      this.menus.closeTask(task.id);
       await this.telegram.removeCard(task).catch(() => {
         this.log("TASK_CARD_REMOVAL_FAILED", { taskId: id });
       });

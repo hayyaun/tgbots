@@ -24,11 +24,11 @@ describe("تسکو full Telegram task flow", () => {
     expect(h.cards()).toHaveLength(1);
     expect(htmlOf(h.cards()[0])).toContain("&lt;کاربر&gt;");
     expect(htmlOf(h.cards()[0])).toContain("&amp;");
-    expect(h.cards()[0].payload.reply_markup).toEqual({ inline_keyboard: [] });
-    expect(htmlOf(h.cards()[0])).toContain('data="task:done:' + task.id + '"');
-    expect(htmlOf(h.cards()[0])).toContain('data="task:delete:' + task.id + '"');
-    expect(htmlOf(h.cards()[0])).toContain(strings.markDone);
-    expect(htmlOf(h.cards()[0])).toContain(">🗑️</tg-button>");
+    expect(h.cards()[0].payload.reply_markup).toMatchObject({
+      inline_keyboard: [[{ text: strings.markDone, callback_data: "task:done:" + task.id, style: "success" }]],
+    });
+    expect(htmlOf(h.cards()[0])).not.toContain('data="task:done:');
+    expect(htmlOf(h.cards()[0])).not.toContain('data="task:delete:');
     expect(h.calls.some((c) => c.method === "createForumTopic")).toBe(false);
     expect(
       h.calls.some((c) => htmlOf(c) === strings.created(draft.title, [...h.store.records.values()][0].number)),
@@ -47,10 +47,10 @@ describe("تسکو full Telegram task flow", () => {
       completed_at: completedAt,
     });
     expect(h.edits()).toHaveLength(1);
-    expect(h.edits()[0].payload.reply_markup).toEqual({ inline_keyboard: [] });
-    expect(htmlOf(h.edits()[0])).toContain('data="task:open:' + task.id + '"');
-    expect(htmlOf(h.edits()[0])).toContain('data="task:delete:' + task.id + '"');
-    expect(htmlOf(h.edits()[0])).toContain(strings.reopen);
+    expect(h.edits()[0].payload.reply_markup).toMatchObject({
+      inline_keyboard: [[{ text: strings.reopen, callback_data: "task:open:" + task.id, style: "primary" }]],
+    });
+    expect(htmlOf(h.edits()[0])).not.toContain('data="task:delete:');
     await h.tap(task, "open");
     await h.tap(task, "open");
     expect(h.store.records.get(task.id)).toMatchObject({
@@ -319,7 +319,10 @@ describe("TaskouBot delivery and status regressions", () => {
     const html = (list.rich_message as { html: string }).html;
     expect(Buffer.byteLength(html, "utf8")).toBeLessThanOrEqual(32768);
     expect(html).toContain('data="task:show:00000000-0000-0000-0000-000000000019"');
-    expect(html.match(/<tg-button /g)).toHaveLength(30);
+    expect(html.match(/<tg-button /g)).toHaveLength(50);
+    expect(html.match(/data="task:show:/g)).toHaveLength(20);
+    expect(html.match(/data="task:delete:/g)).toHaveLength(20);
+    expect(html.match(/data="task:retry:/g)).toHaveLength(10);
   });
   it("reports transient queue read failures and recovers on the next scan", async () => {
     const h = await harness();

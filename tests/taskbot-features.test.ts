@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { harness, draft, htmlOf } from "./support/taskbot-harness";
 import { TaskAnalysisError } from "../src/taskbot/ai";
-import { renderRichTaskList, renderTaskCard, richNotice } from "../src/taskbot/cards";
+import { renderRichTaskList, renderTaskCard, richNotice, taskKeyboard } from "../src/taskbot/cards";
 import { TASK_STATUSES } from "../src/taskbot/types";
 import { strings } from "../src/taskbot/strings";
 
@@ -141,15 +141,21 @@ describe("TaskouBot lifecycle transitions", () => {
     if (from === to) expect(current.completed_at).toEqual(before.completed_at);
     expect(htmlOf(h.edits().at(-1) ?? h.cards()[0])).toContain(strings.statusNames[to]);
   });
-  it("puts an emoji trash button beside Done and keeps every callback within Telegram's 64-byte limit", async () => {
+  it("keeps deletion off cards and every inline/native callback within Telegram's 64-byte limit", async () => {
     expect(TASK_STATUSES).toEqual(["todo", "in_progress", "blocked", "done", "cancelled"]);
     const h = await harness();
     await h.message();
     const task = [...h.store.records.values()][0];
     for (const status of TASK_STATUSES) {
       const content = renderTaskCard({ ...task, status });
-      expect(content).toContain(">🗑️</tg-button>");
-      expect(content).toContain(status === "done" || status === "cancelled" ? strings.reopen : strings.markDone);
+      expect(content).not.toContain('data="task:delete:');
+      const keyboard = taskKeyboard({ ...task, status }).inline_keyboard;
+      expect(keyboard).toHaveLength(1);
+      expect(keyboard[0]).toHaveLength(1);
+      expect(keyboard[0][0].text).toBe(status === "done" || status === "cancelled" ? strings.reopen : strings.markDone);
+      for (const row of keyboard)
+        for (const button of row)
+          if ("callback_data" in button) expect(Buffer.byteLength(button.callback_data)).toBeLessThanOrEqual(64);
       expect(content).toContain('data="task:claim:' + task.id + '">+</tg-button>');
       expect(content).toContain('data="task:due:' + task.id + '">+</tg-button>');
       for (const removed of ["in_progress", "blocked", "cancelled"])
@@ -227,8 +233,8 @@ describe("TaskouBot deadlines and rich lists", () => {
     expect(call.method).toBe("sendRichMessage");
     expect(call.payload).toMatchObject({ message_thread_id: 12, rich_message: { is_rtl: true } });
     expect(html(h)).toContain("<table bordered striped compact>");
-    expect(html(h).match(/<th>/g)).toHaveLength(6);
-    expect(html(h).match(/<td>/g)).toHaveLength(6);
+    expect(html(h).match(/<th>/g)).toHaveLength(7);
+    expect(html(h).match(/<td>/g)).toHaveLength(7);
     expect(html(h).match(/<tr>/g)).toHaveLength(2);
     for (const header of [
       strings.taskNumber,
@@ -237,6 +243,7 @@ describe("TaskouBot deadlines and rich lists", () => {
       strings.priority,
       strings.assignee,
       strings.due,
+      strings.removeColumn,
     ])
       expect(html(h)).toContain("<th>" + header + "</th>");
     expect(html(h)).toContain("&lt;کاربر&gt;");
@@ -407,7 +414,10 @@ describe("Rich-list escaping and payload budget", () => {
     const requests = Array.from({ length: 10 }, () => ({ ...request, request_text: "&".repeat(1000) }));
     const content = renderRichTaskList(tasks, requests, "America/Argentina/ComodRivadavia", strings.listTitle);
     expect(Buffer.byteLength(content, "utf8")).toBeLessThanOrEqual(32768);
-    expect(content.match(/<tg-button /g)).toHaveLength(30);
+    expect(content.match(/<tg-button /g)).toHaveLength(50);
+    expect(content.match(/data="task:show:/g)).toHaveLength(20);
+    expect(content.match(/data="task:delete:/g)).toHaveLength(20);
+    expect(content.match(/data="task:retry:/g)).toHaveLength(10);
     expect(content).toContain("&amp;&amp;");
   });
 });
